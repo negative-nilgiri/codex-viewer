@@ -209,7 +209,6 @@ function Transcript({
   const requests = useRef(new Map<number, AbortController>())
   const syncInFlight = useRef(false)
   const atLiveTail = useRef(false)
-  const followAfterSync = useRef(false)
   const visibleRangeRef = useRef({ start: 0, end: -1 })
   const mounted = useRef(false)
   const [blocks, setBlocks] = useState(new Map<number, Message[]>())
@@ -497,6 +496,30 @@ function Transcript({
     setBlocks(next)
   }, [])
 
+  // Sync only appends, so cached messages stay valid. Fetching the blocks that gained
+  // messages before showing them keeps the messages on screen from turning into placeholders.
+  const refreshBlocks = useCallback(
+    async (starts: number[]) => {
+      const unique = [...new Set(starts)]
+      unique.forEach((start) => {
+        requests.current.get(start)?.abort()
+        requests.current.delete(start)
+      })
+      const pages = await Promise.all(
+        unique.map((start) => fetchMessages(session, start, BLOCK_SIZE)),
+      )
+      if (!mounted.current) return
+      const next = new Map(blocksRef.current)
+      unique.forEach((start, position) => {
+        next.set(start, pages[position].items)
+        touchBlock(start)
+      })
+      blocksRef.current = next
+      setBlocks(next)
+    },
+    [session, touchBlock],
+  )
+
   const synchronize = useCallback(async (automatic = false) => {
     if (syncInFlight.current) return
     syncInFlight.current = true
@@ -510,15 +533,17 @@ function Transcript({
       const result = await syncSession(session)
       const observedNewMessages = Math.max(0, result.message_count - previousTotal)
       const messageCountChanged = result.message_count !== previousTotal
-      if (observedNewMessages) {
-        invalidateFrom(blockStartFor(previousTotal))
-        if (automatic && atLiveTail.current) {
-          followAfterSync.current = true
-        } else {
+      if (result.rebuilt || result.message_count < previousTotal) {
+        invalidateFrom(0)
+      } else if (observedNewMessages) {
+        await refreshBlocks([
+          blockStartFor(previousTotal),
+          blockStartFor(result.message_count - 1),
+        ])
+        // At the bottom with Watch on, Virtuoso's followOutput scrolls to the new messages instead.
+        if (!automatic || !atLiveTail.current) {
           setNewMessages((current) => current + observedNewMessages)
         }
-      } else if (messageCountChanged || result.rebuilt) {
-        invalidateFrom(0)
       }
       setTotal(result.message_count)
       if (messageCountChanged || result.added_messages || result.rebuilt || !automatic) {
@@ -538,7 +563,7 @@ function Transcript({
       syncInFlight.current = false
       if (!automatic) setSyncing(false)
     }
-  }, [invalidateFrom, onSynced, session, total])
+  }, [invalidateFrom, onSynced, refreshBlocks, session, total])
 
   const watchActive = watching && session.indexed && session.source_present
 
@@ -567,17 +592,6 @@ function Transcript({
     const timer = window.setInterval(() => void synchronize(true), 2000)
     return () => window.clearInterval(timer)
   }, [synchronize, watchActive])
-
-  useEffect(() => {
-    if (!followAfterSync.current || !total) return
-    followAfterSync.current = false
-    setNewMessages(0)
-    const frame = window.requestAnimationFrame(() => {
-      loadBlock(blockStartFor(total - 1))
-      virtuoso.current?.scrollToIndex({ index: total - 1, align: 'end' })
-    })
-    return () => window.cancelAnimationFrame(frame)
-  }, [loadBlock, total])
 
   useEffect(() => {
     if (directJumpTarget === null) return
@@ -1079,6 +1093,7 @@ function Transcript({
               atBottomStateChange={(atBottom) => {
                 atLiveTail.current = atBottom
               }}
+              followOutput={(isAtBottom) => (watchActive && isAtBottom ? 'auto' : false)}
               rangeChanged={loadVisibleRange}
               increaseViewportBy={{ top: 500, bottom: 800 }}
               defaultItemHeight={180}
