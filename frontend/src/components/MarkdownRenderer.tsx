@@ -10,6 +10,7 @@ import Markdown, { type Components, type ExtraProps } from 'react-markdown'
 import rehypeHighlight from 'rehype-highlight'
 import rehypeKatex from 'rehype-katex'
 import rehypeRaw from 'rehype-raw'
+import rehypeSanitize, { defaultSchema } from 'rehype-sanitize'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import { CopyButton } from './CopyButton'
@@ -24,6 +25,19 @@ import {
 import { rehypeDisplayMathPosition } from '../rehypeDisplayMathPosition'
 import 'highlight.js/styles/github-dark-dimmed.css'
 import 'katex/dist/katex.min.css'
+
+// Agent-written HTML is untrusted. The default schema drops scripts, styles, forms, iframes,
+// event handlers and non-http(s)/mailto hrefs; we only add the classes remark-math puts on code.
+const sanitizeSchema = {
+  ...defaultSchema,
+  attributes: {
+    ...defaultSchema.attributes,
+    code: [
+      ...(defaultSchema.attributes?.code ?? []),
+      ['className', 'math-inline', 'math-display'],
+    ],
+  },
+}
 
 function textContent(node: ReactNode): string {
   if (typeof node === 'string' || typeof node === 'number') return String(node)
@@ -239,6 +253,8 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
         components={components}
         rehypePlugins={[
           rehypeRaw,
+          // After raw so parsed HTML is cleaned; before math/highlight so their generated markup is not.
+          [rehypeSanitize, sanitizeSchema],
           rehypeDisplayMathPosition,
           [rehypeKatex, { throwOnError: false, strict: 'warn' }],
           [rehypeHighlight, { detect: false, plainText: ['mermaid'] }],
