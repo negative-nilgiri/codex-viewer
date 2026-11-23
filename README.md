@@ -681,8 +681,10 @@ All query values are optional and validated: `all` (bool), `harness`
 or `YYYY-MM-DD`), `search` (1 to 200 characters) and, for `now`, `minutes`
 (1 to 1440); anything else is 422. A missing, failing or timing-out `deck`, or
 output that is not the expected JSON, is 502 with a short `detail`; deck's
-stderr goes only to the backend log. `VIEWER_DECK` (default `deck`) names the
-command; it must be on the PATH of the backend process or an absolute path.
+stderr goes only to the backend log. `VIEWER_DECK` names the command: the
+justfile defaults it to `~/.cargo/bin/deck` (where deck's `just install` puts
+it), since `just up` may not have that directory on its PATH; without the
+justfile the default is `deck` on the PATH.
 
 ```text
 GET  /api/health

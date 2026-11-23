@@ -157,9 +157,9 @@ def create_app(settings: Settings | None = None):
             )
         }
 
-    def deck_json(arguments: list[str], key: str):
+    def deck_json(arguments: list[str], keys: tuple[str, ...]):
         try:
-            return run_deck_json(configured, arguments, key)
+            return run_deck_json(configured, arguments, keys)
         except DeckError as error:
             raise HTTPException(status_code=502, detail=str(error)) from error
 
@@ -185,14 +185,14 @@ def create_app(settings: Settings | None = None):
         if search:
             # One argument with the value attached, so it cannot be read as a flag.
             arguments.append(f"--search={search}")
-        return deck_json(arguments, "sessions")
+        return deck_json(arguments, ("sessions",))
 
     @application.get("/api/deck/now")
     def deck_now(minutes: int | None = Query(default=None, ge=1, le=1440)):
         arguments = ["now"]
         if minutes is not None:
             arguments.append(f"--minutes={minutes}")
-        return deck_json(arguments, "sessions")
+        return deck_json(arguments, ("sessions", "mid_turn"))
 
     @application.get("/api/documents")
     def documents():

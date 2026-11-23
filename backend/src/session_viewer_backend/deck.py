@@ -11,7 +11,7 @@ class DeckError(Exception):
     """deck could not answer; the message is safe to show to the client."""
 
 
-def run_deck_json(settings: Settings, arguments: list[str], key: str) -> dict:
+def run_deck_json(settings: Settings, arguments: list[str], keys: tuple[str, ...]) -> dict:
     # No shell and no input: every request value is one element of this list.
     command = [settings.deck_command, *arguments, "--json"]
     try:
@@ -40,7 +40,9 @@ def run_deck_json(settings: Settings, arguments: list[str], key: str) -> dict:
     except ValueError as error:
         logger.error("%s printed output that is not JSON: %s", command, error)
         raise DeckError("deck did not print JSON") from error
-    if not isinstance(result, dict) or not isinstance(result.get(key), list):
-        logger.error("%s printed JSON without a %r list", command, key)
+    if not isinstance(result, dict) or not all(
+        isinstance(result.get(key), list) for key in keys
+    ):
+        logger.error("%s printed JSON without these lists: %s", command, keys)
         raise DeckError("deck printed an unexpected shape")
     return result

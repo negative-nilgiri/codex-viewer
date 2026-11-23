@@ -121,6 +121,13 @@ def test_deck_failures_are_502_without_output(tmp_path, caplog, body, timeout):
     assert response.json()["detail"].startswith("deck ")
 
 
+def test_now_without_mid_turn_list_is_502(tmp_path):
+    with make_client(tmp_path, prints({"minutes": 15, "sessions": []})) as client:
+        response = client.get("/api/deck/now")
+    assert response.status_code == 502
+    assert response.json()["detail"] == "deck printed an unexpected shape"
+
+
 def test_failing_deck_stderr_is_logged(tmp_path, caplog):
     with make_client(tmp_path, "sys.stderr.write('SECRET'); sys.exit(3)\n") as client:
         with caplog.at_level(logging.ERROR):
