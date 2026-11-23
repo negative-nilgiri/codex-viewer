@@ -11,6 +11,8 @@ class Settings:
     bookmarks_path: Path = Path("/data/bookmarks")
     archives_path: Path = Path("/data/archives")
     documents_path: Path = Path("/documents")
+    deck_command: str = "deck"
+    deck_timeout_seconds: float = 10.0
 
     @classmethod
     def from_environment(cls):
@@ -36,4 +38,5 @@ class Settings:
             documents_path=Path(
                 os.environ.get("VIEWER_DOCUMENTS_DIRECTORY", "/documents")
             ),
+            deck_command=os.environ.get("VIEWER_DECK", "deck"),
         )

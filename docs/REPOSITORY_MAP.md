@@ -87,6 +87,7 @@ served by uvicorn) and `cli.py` (`viewer` command, also `python -m session_viewe
 | `bookmarks.py` | Read and write bookmark backup JSON files. |
 | `documents.py` | Lists and loads Markdown documents; base64url document IDs; path-escape protection. |
 | `session_metadata.py` | Atomic read/write of `session_metadata.json` (custom titles, hidden flag). |
+| `deck.py` | `run_deck_json`: runs `deck <list\|now> … --json` (command from `VIEWER_DECK`) without a shell, with a timeout; any failure becomes `DeckError` (stderr only logged). |
 | `formatting.py` | `normalized_title` (whitespace, `#` prefix, shortening). |
 
 ### Request flow for the core path
@@ -107,6 +108,7 @@ served by uvicorn) and `cli.py` (`viewer` command, also `python -m session_viewe
 | Title / visibility | `PUT`/`DELETE .../title`, `PUT .../visibility` |
 | Bookmark backup | `PUT`/`GET .../bookmarks` |
 | Annotations | `GET`/`POST .../annotations` (sessions and documents), `PATCH`/`DELETE /api/annotations/{id}` |
+| Deck | `GET /api/deck/sessions`, `GET /api/deck/now` (read-only, over `deck --json`) |
 | Documents | `GET /api/documents`, `GET /api/documents/{document_id}` (ETag, `text/markdown`) |
 
 The frontend's matching client functions are all in `frontend/src/api.ts`.
@@ -203,7 +205,7 @@ source copy of a session (original and archive) shares them.
 | Change the sidebar, session grouping, hidden sessions | `App` in `App.tsx` |
 | Change document listing or loading | `documents.py`, `DocumentViewer.tsx` |
 | Change archive format | `archive.py` and `adapters/archive.py` together (header, footer, checksum must agree) |
-| Change ports, paths, or environment | `justfile` (ports, `VIEWER_*` paths), `.env.example`, `config.py` |
+| Change ports, paths, or environment (incl. `VIEWER_DECK`) | `justfile` (ports, `VIEWER_*` paths), `.env.example`, `config.py` |
 | Change how the app is started or stopped | `scripts/run_viewer.sh`, `justfile` (`up`, `down`, `serve`) |
 | Change reverse proxy or static serving | `frontend/vite.config.ts` |
 | Add a CLI command | `cli.py` (and a `justfile` recipe) |
@@ -220,6 +222,7 @@ fixtures that build tiny JSONL transcripts):
 | `test_sync.py` | Incremental sync, partial lines, truncation rebuild, same UUID in two sources, ambiguous prefix |
 | `test_discovery.py` | Shallow idempotent discovery, stale path repair, metadata parsing, schema migration |
 | `test_claude.py` | Claude adapter filtering and incremental sync |
+| `test_deck.py` | Deck endpoints with a fake deck script: filters, validation, 502 cases |
 | `test_archive.py` | Archive round trip and tamper detection |
 
 The frontend has no unit tests. Its check is lint plus the TypeScript/Vite build.

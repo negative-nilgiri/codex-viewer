@@ -118,6 +118,59 @@ export type AnnotationDraft = {
   note: string
 }
 
+export type DeckRun = { kind: string; role: string; project: string }
+
+// What `deck list --json` prints, passed through (run only for a hive run's session).
+export type DeckSession = {
+  harness: string
+  session_id: string
+  short_id: string
+  title: string
+  last_activity: string | null
+  issue: string | null
+  folder: string | null
+  run?: DeckRun
+}
+
+export type DeckAction = { at: string | null; line: string }
+
+export type DeckNowSession = {
+  harness: string
+  session_id: string
+  short_id: string
+  title: string
+  run?: DeckRun & { id: number }
+  issue: string | null
+  folder: string | null
+  last_change: string
+  state: string | null
+  actions: DeckAction[]
+  error?: string
+}
+
+export type DeckMidTurn = {
+  run: DeckRun & { id: number }
+  session_id: string | null
+  since: string
+  transcript_found: boolean
+  call: DeckAction | null
+  size: number | null
+}
+
+export type DeckNow = {
+  minutes: number
+  at: string
+  sessions: DeckNowSession[]
+  mid_turn: DeckMidTurn[]
+}
+
+export type DeckSessionFilters = {
+  all?: boolean
+  harness?: 'claude_code' | 'codex' | 'omp' | 'agy'
+  since?: string
+  search?: string
+}
+
 // The backend refuses writes without this header (SV D9).
 const WRITE_HEADERS = { 'X-Viewer-Write': '1' }
 
@@ -327,4 +380,21 @@ export async function deleteAnnotation(id: number): Promise<void> {
     }
     throw new Error(detail)
   }
+}
+
+export async function fetchDeckSessions(filters: DeckSessionFilters = {}): Promise<DeckSession[]> {
+  const parameters = new URLSearchParams()
+  if (filters.all) parameters.set('all', 'true')
+  if (filters.harness) parameters.set('harness', filters.harness)
+  if (filters.since) parameters.set('since', filters.since)
+  if (filters.search) parameters.set('search', filters.search)
+  const response = await request<{ sessions: DeckSession[] }>(
+    `/api/deck/sessions?${parameters}`,
+  )
+  return response.sessions
+}
+
+export async function fetchDeckNow(minutes?: number): Promise<DeckNow> {
+  const query = minutes === undefined ? '' : `?minutes=${minutes}`
+  return request<DeckNow>(`/api/deck/now${query}`)
 }

@@ -673,8 +673,21 @@ names `127.0.0.1`, `localhost` and `*.ts.net`, and refuses every write (anything
 but GET, HEAD or OPTIONS) that lacks the header `X-Viewer-Write: 1` with 403. It serves no
 `/docs`, `/redoc` or `/openapi.json`.
 
+`/api/deck/sessions` and `/api/deck/now` are read-only: they run
+`deck list --json` and `deck now --json` (no shell, 10 s timeout) and return
+their JSON as is (`{"sessions": [...]}` and `{minutes, at, sessions, mid_turn}`).
+All query values are optional and validated: `all` (bool), `harness`
+(`claude_code`, `codex`, `omp` or `agy`), `since` (`today`, `yesterday`, `<N>d`
+or `YYYY-MM-DD`), `search` (1 to 200 characters) and, for `now`, `minutes`
+(1 to 1440); anything else is 422. A missing, failing or timing-out `deck`, or
+output that is not the expected JSON, is 502 with a short `detail`; deck's
+stderr goes only to the backend log. `VIEWER_DECK` (default `deck`) names the
+command; it must be on the PATH of the backend process or an absolute path.
+
 ```text
 GET  /api/health
+GET  /api/deck/sessions?all=true&harness=codex&since=7d&search=words
+GET  /api/deck/now?minutes=15
 GET  /api/documents
 GET  /api/documents/{document_id}
 GET  /api/documents/{document_id}/annotations
