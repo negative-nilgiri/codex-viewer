@@ -2,6 +2,14 @@ import react, { reactCompilerPreset } from '@vitejs/plugin-react'
 import babel from '@rolldown/plugin-babel'
 import { defineConfig } from 'vite'
 
+// No remote loads: transcripts are agent-written, so a remote <img> would tell the sender when
+// the owner opens it. 'unsafe-inline' styles are for KaTeX and Mermaid; data: fonts for KaTeX.
+const headers = {
+  'Content-Security-Policy':
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  'Referrer-Policy': 'no-referrer',
+}
+
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [
@@ -9,7 +17,9 @@ export default defineConfig({
     babel({ presets: [reactCompilerPreset()] })
   ],
   // `vite preview` inherits both settings. The justfile exports VIEWER_API_PORT.
+  preview: { headers },
   server: {
+    headers,
     // tailscale serve forwards the phone's *.ts.net Host header, which Vite blocks by default.
     allowedHosts: ['.ts.net'],
     // The app is same-origin; Vite's default CORS answers any loopback origin's preflight.

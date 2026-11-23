@@ -520,7 +520,8 @@ The legend is derived without changing the Mermaid source or graph layout. It
 is shown only in diagram mode and only when styled classes are present.
 
 Rendered HTML and Mermaid output are sanitized, so a transcript cannot run script
-in the viewer. Both servers bind to `127.0.0.1`.
+in the viewer, and a Content-Security-Policy keeps remote images in transcripts
+from loading. Both servers bind to `127.0.0.1`.
 
 ## Synchronization and stored data
 

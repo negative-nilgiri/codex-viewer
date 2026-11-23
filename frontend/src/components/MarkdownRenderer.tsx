@@ -27,11 +27,16 @@ import 'highlight.js/styles/github-dark-dimmed.css'
 import 'katex/dist/katex.min.css'
 
 // Agent-written HTML is untrusted. The default schema drops scripts, styles, forms, iframes,
-// event handlers and non-http(s)/mailto hrefs; we only add the classes remark-math puts on code.
+// event handlers and non-http(s)/mailto hrefs; we add the classes remark-math puts on code.
 const sanitizeSchema = {
   ...defaultSchema,
+  protocols: { ...defaultSchema.protocols, href: ['http', 'https', 'mailto'] },
+  // Agent content must not set focus order or shortcuts.
   attributes: {
     ...defaultSchema.attributes,
+    '*': (defaultSchema.attributes?.['*'] ?? []).filter(
+      (name) => name !== 'accessKey' && name !== 'tabIndex',
+    ),
     code: [
       ...(defaultSchema.attributes?.code ?? []),
       ['className', 'math-inline', 'math-display'],
@@ -173,7 +178,7 @@ function ScopedHeading({
 }
 
 function createMarkdownComponents(headings: MarkdownHeading[], scope: string): Components {
-  function MarkdownLink({ children, href, title }: ComponentProps<'a'>) {
+  function MarkdownLink({ children, href, id, title }: ComponentProps<'a'>) {
     const external = href?.startsWith('http://') || href?.startsWith('https://')
     const fragment = href?.startsWith('#') ? fragmentValue(href) : null
     const target = fragment
@@ -181,11 +186,17 @@ function createMarkdownComponents(headings: MarkdownHeading[], scope: string): C
           (heading) => heading.slug === fragment || heading.slug === headingSlug(fragment),
         )
       : undefined
-    const resolvedHref = target ? `#${target.id}` : href
+    // sanitize prefixes every id with user-content-; point other fragment links at the prefixed id.
+    const resolvedHref = target
+      ? `#${target.id}`
+      : href?.startsWith('#')
+        ? `#user-content-${href.slice(1)}`
+        : href
 
     return (
       <a
         href={resolvedHref}
+        id={id}
         onClick={target ? (event) => scrollToHeading(event, target.id) : undefined}
         rel={external ? 'noreferrer' : undefined}
         target={external ? '_blank' : undefined}
@@ -260,6 +271,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
           [rehypeHighlight, { detect: false, plainText: ['mermaid'] }],
         ]}
         remarkPlugins={[remarkGfm, [remarkMath, { singleDollarTextMath: true }]]}
+        remarkRehypeOptions={{ clobberPrefix: '' }}
         urlTransform={(url) => url}
       >
         {markdown}
