@@ -19,6 +19,7 @@ frontend (`frontend/`), run natively with `just` (uvicorn plus `vite preview`).
 - Changing an API response shape means updating `backend/src/session_viewer_backend/api.py`, `frontend/src/api.ts`, and the tests together.
 - Schema changes need a `SCHEMA_VERSION` bump and a migration branch in `database.py`.
 - Raw HTML in Markdown is sanitized (`rehype-sanitize` in `MarkdownRenderer.tsx`, Mermaid `securityLevel: 'strict'`), because transcripts are agent-written and run in the viewer's origin. Do not loosen it. Agent markup (SHE-886) is allowed element by element, never as raw HTML.
+- Both servers refuse every request without the access token (`VIEWER_TOKEN_FILE`, default `~/.hive/viewer/token`). Keep the Vite plugin and the backend middleware checking it, and never put the token in a URL or a log line. Run the app on spare ports with a token file in your work folder.
 - New Markdown element components in `MarkdownRenderer.tsx` must stamp `data-source-*-line` attributes (`sourcePosition(node)`), or annotations inside them lose line information.
 
 ## Commands
@@ -28,7 +29,7 @@ frontend (`frontend/`), run natively with `just` (uvicorn plus `vite preview`).
 cd backend && uv run --group dev pytest
 
 # Frontend checks
-cd frontend && npm ci && npm run lint && npm run build
+cd frontend && npm ci && npm run lint && npm run build && npm test
 
 # Both
 just test
@@ -41,7 +42,7 @@ just serve
 ```
 
 `vite.config.ts` proxies `/api` to `127.0.0.1:$VIEWER_API_PORT` in both `vite` and `vite preview`; the justfile exports it.
-There are no frontend unit tests, so lint and the build are the frontend check.
+There are no frontend unit tests of the app, so lint, the build and `npm test` (the token gate in `vite.config.ts`) are the frontend check.
 After changing frontend code, verify the UI in the running app, not only the build.
 
 ## Conventions

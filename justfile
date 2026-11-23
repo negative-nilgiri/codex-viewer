@@ -13,16 +13,22 @@ export VIEWER_BOOKMARKS_DIRECTORY := "bookmarks"
 export VIEWER_ARCHIVES_DIRECTORY := env_var_or_default("VIEWER_ARCHIVES_ROOT", "archives")
 export VIEWER_DOCUMENTS_DIRECTORY := env_var_or_default("VIEWER_DOCUMENTS_ROOT", "documents")
 export VIEWER_DECK := env_var_or_default("VIEWER_DECK", home_directory() / ".cargo/bin/deck")
+# The access token both servers require (SHE-1100). Under ~/.hive, which hive's sandbox denies to workers.
+# Absolute, because Vite runs from frontend/ and uvicorn from here.
+export VIEWER_TOKEN_FILE := absolute_path(env_var_or_default("VIEWER_TOKEN_FILE", home_directory() / ".hive/viewer/token"))
 
 # The process started by serve and up. [r] keeps pgrep from matching a command line that contains this pattern.
 viewer_process := "bash .*scripts/[r]un_viewer.sh"
+
+# Curl options that send the token as a Bearer header, read from stdin so it never shows in ps.
+token_header := "printf 'header = \"Authorization: Bearer %s\"\\n' \"$(<\"$VIEWER_TOKEN_FILE\")\" | curl --config -"
 
 # List the available commands.
 default:
     @just --list
 
 # Create missing local configuration and install frontend dependencies, without overwriting anything.
-setup:
+setup: token
     #!/usr/bin/env bash
     set -eu
     if [[ ! -f .env ]]; then
@@ -48,6 +54,17 @@ setup:
         echo "Installing frontend dependencies..."
         npm --prefix frontend ci --silent
     fi
+
+# Create the access token file (mode 0600) if it is missing or empty. Never prints the token.
+token:
+    #!/usr/bin/env bash
+    set -eu
+    if [[ -s "$VIEWER_TOKEN_FILE" ]]; then exit 0; fi
+    umask 077
+    mkdir -p "$(dirname "$VIEWER_TOKEN_FILE")"
+    openssl rand -hex 32 > "$VIEWER_TOKEN_FILE"
+    chmod 600 "$VIEWER_TOKEN_FILE"
+    echo "Created the viewer's access token in $VIEWER_TOKEN_FILE."
 
 # Build the frontend into frontend/dist.
 build:
@@ -75,7 +92,7 @@ up: setup
     fi
     nohup scripts/run_viewer.sh >> data/viewer.log 2>&1 &
     pid=$!
-    healthy() { curl --fail --silent --output /dev/null "http://127.0.0.1:$VIEWER_PORT/api/health"; }
+    healthy() { {{token_header}} --fail --silent --output /dev/null "http://127.0.0.1:$VIEWER_PORT/api/health"; }
     # Wait up to a minute, but stop waiting as soon as the script exits (for example, a port is taken).
     for _ in $(seq 120); do
         if ! kill -0 "$pid" 2>/dev/null || healthy; then break; fi
@@ -128,7 +145,7 @@ tailscale-serve: health
 # Check the HTTP health endpoint.
 [no-exit-message]
 health:
-    @curl --fail --silent --output /dev/null "http://127.0.0.1:$VIEWER_PORT/api/health" || { echo "The viewer isn't answering on port $VIEWER_PORT. Start it with: just up" >&2; exit 1; }
+    @{{token_header}} --fail --silent --output /dev/null "http://127.0.0.1:$VIEWER_PORT/api/health" || { echo "The viewer isn't answering on port $VIEWER_PORT. Start it with: just up" >&2; exit 1; }
     @echo "The viewer is up on http://127.0.0.1:$VIEWER_PORT"
 
 alias status := health
@@ -160,10 +177,11 @@ test: test-backend test-frontend
 test-backend:
     @cd backend && uv run --frozen --group dev pytest -q
 
-# Run frontend lint and the production build.
+# Run frontend lint, the production build and the token gate's tests.
 test-frontend:
     @npm --prefix frontend run lint
     @npm --prefix frontend run build
+    @npm --prefix frontend test
 
 # List custom session titles.
 title-list:

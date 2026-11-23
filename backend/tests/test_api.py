@@ -1,6 +1,7 @@
 import json
 import sqlite3
 
+import pytest
 from fastapi.testclient import TestClient
 
 from session_viewer_backend.api import create_app
@@ -10,6 +11,7 @@ from session_viewer_backend.sync import sync_session
 
 
 SESSION_ID = "019fdbaf-c2ea-7e50-ae8f-8fa79e733904"
+TOKEN = "test-token-0123456789"
 
 
 def make_client(tmp_path, message_count=4, messages=None):
@@ -56,6 +58,8 @@ def make_client(tmp_path, message_count=4, messages=None):
     metadata_path.write_text("{}")
     documents_path = tmp_path / "documents"
     documents_path.mkdir()
+    token_path = tmp_path / "token"
+    token_path.write_text(TOKEN + "\n")
     settings = Settings(
         tmp_path / "viewer.sqlite3",
         sources_path,
@@ -63,6 +67,7 @@ def make_client(tmp_path, message_count=4, messages=None):
         tmp_path / "bookmarks",
         tmp_path / "archives",
         documents_path,
+        token_path=token_path,
     )
     sync_session(
         settings.database_path,
@@ -74,7 +79,7 @@ def make_client(tmp_path, message_count=4, messages=None):
     return TestClient(
         create_app(settings),
         base_url="http://127.0.0.1",
-        headers={"X-Viewer-Write": "1"},
+        headers={"X-Viewer-Write": "1", "Authorization": f"Bearer {TOKEN}"},
     )
 
 
@@ -493,3 +498,89 @@ def test_api_documentation_is_not_served(tmp_path):
     client = make_client(tmp_path)
     for path in ("/docs", "/redoc", "/openapi.json"):
         assert client.get(path).status_code == 404
+
+
+def without_credentials(client):
+    del client.headers["Authorization"]
+    del client.headers["X-Viewer-Write"]
+    return client
+
+
+# Every kind of request, the F2093 probes (sessions, messages) and /api/health included.
+GUARDED_REQUESTS = [
+    ("GET", "/api/health"),
+    ("GET", "/api/sessions?limit=1"),
+    ("GET", f"/api/sessions/codex_2/{SESSION_ID}/messages"),
+    ("GET", "/api/deck/now"),
+    ("GET", "/api/no-such-route"),
+    ("GET", "/docs"),
+    ("HEAD", "/api/health"),
+    ("OPTIONS", "/api/sessions"),
+    ("POST", "/api/sessions/discover"),
+    ("DELETE", "/api/annotations/1"),
+]
+
+
+@pytest.mark.parametrize(
+    "credentials",
+    [
+        [],
+        [(b"Authorization", b"Bearer wrong")],
+        [(b"Authorization", f"Bearer {TOKEN}x".encode())],
+        [(b"Authorization", f"Basic {TOKEN}".encode())],
+        [(b"Authorization", b"Bearer")],
+        [(b"Authorization", TOKEN.encode())],
+        [(b"Cookie", b"viewer_token=wrong")],
+        [(b"Cookie", f"other_token={TOKEN}".encode())],
+        [(b"Cookie", b"viewer_token=\xc3\xa9")],
+        [(b"Host", b"attacker.example")],
+    ],
+)
+def test_every_request_without_the_token_gets_an_empty_401(tmp_path, credentials):
+    client = without_credentials(make_client(tmp_path))
+    for method, path in GUARDED_REQUESTS:
+        response = client.request(method, path, headers=credentials)
+        assert response.status_code == 401, (method, path)
+        assert response.content == b"", (method, path)
+        assert response.headers["www-authenticate"] == "Bearer"
+
+
+@pytest.mark.parametrize(
+    "credentials",
+    [
+        {"Authorization": f"Bearer {TOKEN}"},
+        {"Authorization": f"bearer  {TOKEN}"},
+        {"Cookie": f"viewer_token={TOKEN}"},
+        {"Cookie": f"theme=dark; viewer_token={TOKEN}"},
+    ],
+)
+def test_the_token_as_a_bearer_header_or_a_cookie_is_accepted(tmp_path, credentials):
+    client = without_credentials(make_client(tmp_path))
+    assert client.get("/api/health", headers=credentials).json() == {"status": "ok"}
+    messages = client.get(
+        f"/api/sessions/codex_2/{SESSION_ID}/messages", headers=credentials
+    )
+    assert messages.status_code == 200
+    assert messages.json()["total"] == 4
+    discover = client.post(
+        "/api/sessions/discover", headers={**credentials, "X-Viewer-Write": "1"}
+    )
+    assert discover.status_code == 200
+
+
+@pytest.mark.parametrize("token_file", [None, "", " \n"])
+def test_a_missing_or_empty_token_file_refuses_everything(tmp_path, caplog, token_file):
+    token_path = tmp_path / "token"
+    if token_file is not None:
+        token_path.write_text(token_file)
+    settings = Settings(
+        tmp_path / "viewer.sqlite3",
+        tmp_path / "sources.toml",
+        tmp_path / "session_metadata.json",
+        token_path=token_path,
+    )
+    client = TestClient(create_app(settings), base_url="http://127.0.0.1")
+    for authorization in ("Bearer ", "Bearer  ", "Bearer None"):
+        response = client.get("/api/health", headers={"Authorization": authorization})
+        assert response.status_code == 401
+    assert str(token_path) in caplog.text

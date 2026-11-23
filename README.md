@@ -58,7 +58,8 @@ just setup
 
 This creates `.env` and `config/sources.toml` from the documented examples
 without overwriting existing files. Both are gitignored, so machine-specific
-paths and source names will not be committed.
+paths and source names will not be committed. It also creates the viewer's
+access token (see [Open the viewer with its access token](#open-the-viewer-with-its-access-token)).
 
 ### Example: one Codex sessions directory
 
@@ -124,6 +125,9 @@ just open    # open http://127.0.0.1:41730 in the default browser
 just down    # stop it
 ```
 
+The viewer answers nothing without its access token: give it to the browser
+once, as below.
+
 The first page load discovers available sessions. Select one and press **Index
 session** to import its visible messages. Enable **Watch** only when you want
 the open session to follow new messages.
@@ -143,6 +147,35 @@ the open session to follow new messages.
 After changing `.env`, `config/sources.toml`, or the application code, run
 `just restart`.
 
+### Open the viewer with its access token
+
+Both servers refuse every request without the viewer's access token (401, empty
+body): pages, assets and every `/api` route, `/api/health` included. Transcripts
+hold the owner's conversations, and anything on the Mac can reach `127.0.0.1`,
+agents in hive's sandbox included. The only thing served without it is the
+token page, `/token`.
+
+- **The token** is a random value in `~/.hive/viewer/token` (mode 0600; hive's
+  sandbox denies workers `~/.hive`). `just token` creates it when it is missing,
+  and `just setup`, `just up` and `just serve` run `just token`. It never
+  prints the token. `VIEWER_TOKEN_FILE` in `.env` points both servers at
+  another file; `just restart` after changing it.
+- **Give it to a browser once.** Open `http://127.0.0.1:41730/token` on the Mac,
+  or `http://<mac name>.<tailnet>.ts.net/token` on the phone, paste the token
+  and press **Open the viewer**. `pbcopy < ~/.hive/viewer/token` copies it on
+  the Mac; Universal Clipboard carries it to an iPhone. The page posts the
+  token, never puts it in a URL, and gets back a cookie (`viewer_token`,
+  HttpOnly, SameSite=Strict, 400 days, Secure over HTTPS) for that host name:
+  `127.0.0.1`, `localhost` and the `ts.net` name each need it once.
+- **Other clients** send `Authorization: Bearer <token>`. `just health` and
+  `just up` read the token from the file and pass it to curl on stdin, so it
+  never shows in `ps`.
+- **Change the token:** delete the file, run `just token` and `just restart`,
+  then give the new token to each browser again. Browsers holding the old one
+  get 401.
+- SameSite=Strict means a link to the viewer from another site opens without
+  the cookie (a blank page): open the viewer from the address bar or a bookmark.
+
 ## Command shortcuts with `just`
 
 The checked-in `justfile` provides short names for routine commands. Running
@@ -160,6 +193,7 @@ Daily operation:
 
 ```bash
 just status      # same as just health
+just token       # create the access token if it is missing
 just logs
 just restart
 just down
@@ -521,7 +555,9 @@ is shown only in diagram mode and only when styled classes are present.
 
 Rendered HTML and Mermaid output are sanitized, so a transcript cannot run script
 in the viewer, and a Content-Security-Policy keeps remote images in transcripts
-from loading. Both servers bind to `127.0.0.1`.
+from loading. Both servers bind to `127.0.0.1` and refuse every request without
+the access token: a plugin in `frontend/vite.config.ts` checks it before Vite's
+proxy and static files, and a middleware in the backend checks it again.
 
 ## Synchronization and stored data
 
@@ -642,6 +678,12 @@ Its `visible messages` value is the count expected in SQLite after a successful
 sync. `jsonl lines` is larger because one transcript contains many kinds of
 records.
 
+### The browser shows a blank page
+
+The browser has no access token cookie for this host name, or an old one: the
+viewer answers 401 with an empty body. Open `/token` on the same host name and
+give it the token (see [Open the viewer with its access token](#open-the-viewer-with-its-access-token)).
+
 ### The browser still shows an older frontend
 
 After `just restart`, reload the page so the browser fetches the new hashed
@@ -649,7 +691,9 @@ JavaScript and CSS assets.
 
 ## Development and tests
 
-Run the backend suite, frontend lint, and the production TypeScript/Vite build:
+Run the backend suite, frontend lint, the production TypeScript/Vite build, and
+the token gate's tests (`frontend/token.test.ts`, which starts `vite preview` on
+a spare port with its own token file):
 
 ```bash
 just test            # or just test-backend / just test-frontend
@@ -665,11 +709,16 @@ cd ../frontend
 npm ci
 npm run lint
 npm run build
+npm test
 ```
 
 ## HTTP API
 
-The React frontend uses these endpoints. The backend only accepts the Host
+The React frontend uses these endpoints. Every request, `/api/health` included,
+needs the access token as `Authorization: Bearer <token>` or the `viewer_token`
+cookie; without it the answer is 401 with an empty body, before any other check.
+Vite serves the token page (`GET /token`, and `POST /token` with the form field
+`token`, which answers 303 with the cookie or 401). The backend only accepts the Host
 names `127.0.0.1`, `localhost` and `*.ts.net`, and refuses every write (anything
 but GET, HEAD or OPTIONS) that lacks the header `X-Viewer-Write: 1` with 403. It serves no
 `/docs`, `/redoc` or `/openapi.json`.

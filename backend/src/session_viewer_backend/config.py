@@ -13,6 +13,8 @@ class Settings:
     documents_path: Path = Path("/documents")
     deck_command: str = "deck"
     deck_timeout_seconds: float = 10.0
+    # Under ~/.hive, which hive's sandbox denies to workers (SHE-1100).
+    token_path: Path = Path.home() / ".hive" / "viewer" / "token"
 
     @classmethod
     def from_environment(cls):
@@ -39,4 +41,5 @@ class Settings:
                 os.environ.get("VIEWER_DOCUMENTS_DIRECTORY", "/documents")
             ),
             deck_command=os.environ.get("VIEWER_DECK", "deck"),
+            token_path=Path(os.environ.get("VIEWER_TOKEN_FILE", cls.token_path)),
         )

@@ -21,7 +21,7 @@ Markdown documents (read-only) ──────┘              vite preview s
 
 - Backend: Python 3.14, FastAPI, standard-library `sqlite3`, managed with `uv`.
 - Frontend: React 19 + TypeScript + Vite (React Compiler enabled), `react-virtuoso`.
-- Runtime: native processes on `127.0.0.1`, started by `scripts/run_viewer.sh` through `just up` (background) or `just serve` (foreground): uvicorn on `VIEWER_API_PORT` (41731) and `vite preview` on `VIEWER_PORT` (41730), which proxies `/api`.
+- Runtime: native processes on `127.0.0.1`, started by `scripts/run_viewer.sh` through `just up` (background) or `just serve` (foreground): uvicorn on `VIEWER_API_PORT` (41731) and `vite preview` on `VIEWER_PORT` (41730), which proxies `/api`. Both refuse every request without the access token in `VIEWER_TOKEN_FILE` (default `~/.hive/viewer/token`, made by `just token`).
 
 ## Vocabulary (the code is inconsistent, so read this)
 
@@ -73,7 +73,7 @@ served by uvicorn) and `cli.py` (`viewer` command, also `python -m session_viewe
 | File | Responsibility |
 | --- | --- |
 | `api.py` | All HTTP routes and request models, built in `create_app(settings)`. Thin: validates input, calls the modules below, maps errors to `HTTPException`. |
-| `config.py` | `Settings` dataclass loaded from `VIEWER_*` environment variables. |
+| `config.py` | `Settings` dataclass loaded from `VIEWER_*` environment variables (`token_path` from `VIEWER_TOKEN_FILE`). |
 | `sources.py` | Parses and validates `sources.toml` into `SourceDefinition`s. Defines the supported adapter names. |
 | `discovery.py` | Scans a source tree, asks the adapter to inspect each file, upserts the `sessions` catalog. Handles missing files (`source_present`) and stale path repair. |
 | `sync.py` | Incremental indexing of one session into `messages`. Detects truncation or replacement and rebuilds that session. |
@@ -101,6 +101,7 @@ served by uvicorn) and `cli.py` (`viewer` command, also `python -m session_viewe
 
 | Area | Routes |
 | --- | --- |
+| Access token | Every route, `/api/health` included: `require_token` middleware, 401 without `Authorization: Bearer` or the `viewer_token` cookie |
 | Health | `GET /api/health` |
 | Sessions | `GET /api/sessions`, `POST /api/sessions/discover`, `GET /api/sessions/{profile}/{id}` |
 | Messages | `GET .../messages`, `GET .../search` |
@@ -161,7 +162,7 @@ Notes that matter when editing:
 - Virtuoso indexes are 0-based; `message_index` from the API is 1-based. Conversions happen throughout `Transcript` (`index + 1`, `messageIndex - 1`).
 - Messages are fetched in blocks of 30 (`BLOCK_SIZE`); at most 7 blocks stay cached (`MAX_CACHED_BLOCKS`).
 - Annotation anchoring depends on the `data-source-*-line` attributes added in `MarkdownRenderer.tsx`. A new Markdown element component should call `sourcePosition(node)` or annotations inside it will lose line information.
-- `vite.config.ts` proxies `/api` to `127.0.0.1:$VIEWER_API_PORT` (default 41731) in `vite` and `vite preview`, and allows `*.ts.net` hosts for `tailscale serve`.
+- `vite.config.ts` proxies `/api` to `127.0.0.1:$VIEWER_API_PORT` (default 41731) in `vite` and `vite preview`, and allows `*.ts.net` hosts for `tailscale serve`. Its `requireToken` plugin answers 401 to every request without the access token, before the proxy and static files, and serves the token page (`GET`/`POST /token`) that sets the `viewer_token` cookie. `token.test.ts` tests it in a real `vite preview`.
 
 ## Where state lives
 
@@ -186,6 +187,7 @@ source copy of a session (original and archive) shares them.
 - File writes for metadata, bookmarks, and archives are atomic (temp file + `os.replace`).
 - Document IDs are validated and resolved under the configured root; escaping it must keep failing.
 - Raw HTML in Markdown is sanitized (`rehype-sanitize`, Mermaid `strict`), and `vite.config.ts` sends a Content-Security-Policy that blocks remote images. Do not loosen either.
+- Every request to either port needs the access token (SHE-1100); the token page is the only exception, and it never passes a request on. The token never goes in a URL or a log line.
 
 ## Task → where to look
 
@@ -205,9 +207,10 @@ source copy of a session (original and archive) shares them.
 | Change the sidebar, session grouping, hidden sessions | `App` in `App.tsx` |
 | Change document listing or loading | `documents.py`, `DocumentViewer.tsx` |
 | Change archive format | `archive.py` and `adapters/archive.py` together (header, footer, checksum must agree) |
-| Change ports, paths, or environment (incl. `VIEWER_DECK`) | `justfile` (ports, `VIEWER_*` paths), `.env.example`, `config.py` |
+| Change ports, paths, or environment (incl. `VIEWER_DECK`, `VIEWER_TOKEN_FILE`) | `justfile` (ports, `VIEWER_*` paths), `.env.example`, `config.py` |
 | Change how the app is started or stopped | `scripts/run_viewer.sh`, `justfile` (`up`, `down`, `serve`) |
 | Change reverse proxy or static serving | `frontend/vite.config.ts` |
+| Change the access token check or the token page | `requireToken` in `frontend/vite.config.ts` and `require_token` in `api.py` together, `justfile` (`token`, `token_header`) |
 | Add a CLI command | `cli.py` (and a `justfile` recipe) |
 | Style something | `frontend/src/App.css` |
 
@@ -218,21 +221,21 @@ fixtures that build tiny JSONL transcripts):
 
 | File | Covers |
 | --- | --- |
-| `test_api.py` | Routes: pagination, search, titles, hide/restore, bookmark backup, archive, documents, annotations |
+| `test_api.py` | Routes: pagination, search, titles, hide/restore, bookmark backup, archive, documents, annotations, the access token |
 | `test_sync.py` | Incremental sync, partial lines, truncation rebuild, same UUID in two sources, ambiguous prefix |
 | `test_discovery.py` | Shallow idempotent discovery, stale path repair, metadata parsing, schema migration |
 | `test_claude.py` | Claude adapter filtering and incremental sync |
 | `test_deck.py` | Deck endpoints with a fake deck script: filters, validation, 502 cases |
 | `test_archive.py` | Archive round trip and tamper detection |
 
-The frontend has no unit tests. Its check is lint plus the TypeScript/Vite build.
+The frontend has no unit tests of the app. Its check is lint, the TypeScript/Vite build, and `npm test` (`token.test.ts`, the token gate in `vite.config.ts`).
 
 ```bash
 # Backend (needs Python 3.14 and uv)
 cd backend && uv run --group dev pytest
 
 # Frontend
-cd frontend && npm ci && npm run lint && npm run build
+cd frontend && npm ci && npm run lint && npm run build && npm test
 
 # Both
 just test
