@@ -670,7 +670,7 @@ npm run build
 
 The React frontend uses these endpoints. The backend only accepts the Host
 names `127.0.0.1`, `localhost` and `*.ts.net`, and refuses every write (anything
-but GET) that lacks the header `X-Viewer-Write: 1` with 403. It serves no
+but GET, HEAD or OPTIONS) that lacks the header `X-Viewer-Write: 1` with 403. It serves no
 `/docs`, `/redoc` or `/openapi.json`.
 
 ```text

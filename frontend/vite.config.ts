@@ -12,6 +12,14 @@ export default defineConfig({
   server: {
     // tailscale serve forwards the phone's *.ts.net Host header, which Vite blocks by default.
     allowedHosts: ['.ts.net'],
-    proxy: { '/api': `http://127.0.0.1:${process.env.VIEWER_API_PORT ?? 41731}` },
+    // The app is same-origin; Vite's default CORS answers any loopback origin's preflight.
+    cors: false,
+    // changeOrigin false forwards the browser's Host, so the backend checks it too.
+    proxy: {
+      '/api': {
+        target: `http://127.0.0.1:${process.env.VIEWER_API_PORT ?? 41731}`,
+        changeOrigin: false,
+      },
+    },
   },
 })
