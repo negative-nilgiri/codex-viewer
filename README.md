@@ -25,7 +25,8 @@ UI or CLI use a separate writable directory.
 ## Requirements
 
 - [uv](https://docs.astral.sh/uv/) (it provides Python 3.14 for the backend)
-- Node.js and npm for the frontend
+- Node.js 22.18 or newer and npm for the frontend (`npm test` runs TypeScript
+  directly)
 - [`just`](https://just.systems/) to run the project commands
 - A directory containing Codex and/or Claude Code JSONL session files
 - A modern web browser
