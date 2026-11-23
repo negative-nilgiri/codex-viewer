@@ -249,7 +249,7 @@ Opening a document reads that file directly from disk and renders the complete
 document as one continuous page. The browser caches the loaded Markdown for the
 current SPA session; **Reload** explicitly reads the file again. Documents use
 the same headings, outline, Mermaid diagrams, mathematical notation, syntax
-highlighting, raw HTML, and copy buttons as conversation messages.
+highlighting, sanitized HTML, and copy buttons as conversation messages.
 
 Documents are never written to SQLite and require no discovery, indexing, or
 synchronization command. The API only lists filesystem metadata and returns the
@@ -448,7 +448,8 @@ your note
 
 User messages, assistant messages, and standalone documents share the same
 GitHub-flavored Markdown pipeline. The viewer supports headings, lists, tables,
-task lists, blockquotes, links, inline code, fenced code, and raw HTML.
+task lists, blockquotes, links, inline code, fenced code, and a safe subset of raw
+HTML (scripts, styles, forms, iframes, event handlers, and `javascript:` links are removed).
 Recognized fenced-code languages receive syntax highlighting.
 
 TeX-style mathematics is rendered with KaTeX. Use single dollar delimiters for
@@ -518,9 +519,9 @@ classDef boundary fill:#fff2cc,stroke:#b38f00,color:#111;
 The legend is derived without changing the Mermaid source or graph layout. It
 is shown only in diagram mode and only when styled classes are present.
 
-Raw HTML is not sanitized because this is a single-user viewer for trusted
-local transcripts. Both servers bind to `127.0.0.1`. Do not expose this
-application publicly or use it for untrusted transcript files.
+Rendered HTML and Mermaid output are sanitized, so a transcript cannot run script
+in the viewer, and a Content-Security-Policy keeps remote images in transcripts
+from loading. Both servers bind to `127.0.0.1`.
 
 ## Synchronization and stored data
 

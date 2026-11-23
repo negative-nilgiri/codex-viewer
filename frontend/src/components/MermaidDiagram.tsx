@@ -7,7 +7,7 @@ function loadMermaid() {
   if (!mermaidModule) {
     mermaidModule = import('mermaid').then(({ default: mermaid }) => {
       mermaid.initialize({
-        securityLevel: 'loose',
+        securityLevel: 'strict',
         startOnLoad: false,
         suppressErrorRendering: true,
         theme: window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'default',

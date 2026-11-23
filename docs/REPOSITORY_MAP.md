@@ -148,12 +148,12 @@ state is React `useState` plus `localStorage`.
 | `DocumentViewer.tsx` | A whole Markdown document as one page, with outline, annotations, reload. |
 | `api.ts` | Types for every API payload plus `fetch` wrappers. Keep in sync with `api.py` response shapes. |
 | `markdown.ts` | Heading extraction, slugs, scoped heading IDs, scroll helpers. |
-| `rehypeDisplayMathPosition.ts` | Rehype plugin (between `rehype-raw` and `rehype-katex`) that wraps display math in a `data-source-*-line` element, because rehype-katex drops the source position and the equation could not be annotated. |
-| `components/MarkdownRenderer.tsx` | The shared Markdown pipeline (remark-gfm, remark-math, rehype-raw, rehype-katex, rehype-highlight), custom element components that stamp `data-source-start-line` / `data-source-end-line`, and `MarkdownOutline`. |
+| `rehypeDisplayMathPosition.ts` | Rehype plugin (after `rehype-sanitize`, before `rehype-katex`) that wraps display math in a `data-source-*-line` element, because rehype-katex drops the source position and the equation could not be annotated. |
+| `components/MarkdownRenderer.tsx` | The shared Markdown pipeline (remark-gfm, remark-math, rehype-raw, rehype-sanitize, rehype-katex, rehype-highlight), custom element components that stamp `data-source-start-line` / `data-source-end-line`, and `MarkdownOutline`. |
 | `components/AnnotationSurface.tsx` | Text selection capture, line refinement, annotation anchoring and highlighting (CSS Custom Highlight API), floating Annotate button and editor. |
 | `components/AnnotationsPanel.tsx` | The Annotations toggle button and side panel: grouped list, selection (per item, per message group, or all), jump, edit, delete (single, or Delete selected with one confirmation), and the copy buttons. |
 | `annotationCopy.ts` | Pure functions that turn an annotation into the Markdown that is copied (label, headings, quote, note). The panel renders the same parts, so what you see is what is copied. |
-| `components/MermaidDiagram.tsx` | Lazy-loaded Mermaid rendering, Raw toggle, legend built from `classDef`. |
+| `components/MermaidDiagram.tsx` | Lazy-loaded Mermaid rendering (`securityLevel: 'strict'`), Raw toggle, legend built from `classDef`. |
 | `components/CopyButton.tsx` | Clipboard copy with fallback. |
 | `App.css`, `index.css` | All styling (plain CSS, no framework). |
 
@@ -185,7 +185,7 @@ source copy of a session (original and archive) shares them.
 - Only user and assistant text is indexed. Tool calls, tool results, reasoning, and injected context are excluded by adapters.
 - File writes for metadata, bookmarks, and archives are atomic (temp file + `os.replace`).
 - Document IDs are validated and resolved under the configured root; escaping it must keep failing.
-- Raw HTML in Markdown is intentionally unsanitized (trusted local use, both servers bound to `127.0.0.1`). Do not expose the app publicly.
+- Raw HTML in Markdown is sanitized (`rehype-sanitize`, Mermaid `strict`), and `vite.config.ts` sends a Content-Security-Policy that blocks remote images. Do not loosen either.
 
 ## Task → where to look
 
