@@ -19,6 +19,7 @@ from .archive import ArchiveError, export_archive
 from .bookmarks import BookmarkBackupError, load_backup, save_backup
 from .config import Settings
 from .database import initialize
+from .deck import DeckError, run_deck_json
 from .discovery import discover_sessions
 from .documents import DocumentError, list_documents, load_document
 from .repository import (
@@ -155,6 +156,43 @@ def create_app(settings: Settings | None = None):
                 list_sessions(configured.database_path, limit)
             )
         }
+
+    def deck_json(arguments: list[str], keys: tuple[str, ...]):
+        try:
+            return run_deck_json(configured, arguments, keys)
+        except DeckError as error:
+            raise HTTPException(status_code=502, detail=str(error)) from error
+
+    @application.get("/api/deck/sessions")
+    def deck_sessions(
+        all_sessions: bool = Query(default=False, alias="all"),
+        harness: Literal["claude_code", "codex", "omp", "agy"] | None = None,
+        since: str | None = Query(
+            default=None,
+            pattern=r"^(today|yesterday|[0-9]{1,4}d|[0-9]{4}-[0-9]{2}-[0-9]{2})$",
+        ),
+        search: str | None = Query(
+            default=None, min_length=1, max_length=200, pattern=r"^[^\x00]+$"
+        ),
+    ):
+        arguments = ["list"]
+        if all_sessions:
+            arguments.append("--all")
+        if harness:
+            arguments.append(f"--harness={harness}")
+        if since:
+            arguments.append(f"--since={since}")
+        if search:
+            # One argument with the value attached, so it cannot be read as a flag.
+            arguments.append(f"--search={search}")
+        return deck_json(arguments, ("sessions",))
+
+    @application.get("/api/deck/now")
+    def deck_now(minutes: int | None = Query(default=None, ge=1, le=1440)):
+        arguments = ["now"]
+        if minutes is not None:
+            arguments.append(f"--minutes={minutes}")
+        return deck_json(arguments, ("sessions", "mid_turn"))
 
     @application.get("/api/documents")
     def documents():

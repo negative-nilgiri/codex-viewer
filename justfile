@@ -12,6 +12,7 @@ export VIEWER_SESSION_METADATA_FILE := env_var_or_default("VIEWER_METADATA_ROOT"
 export VIEWER_BOOKMARKS_DIRECTORY := "bookmarks"
 export VIEWER_ARCHIVES_DIRECTORY := env_var_or_default("VIEWER_ARCHIVES_ROOT", "archives")
 export VIEWER_DOCUMENTS_DIRECTORY := env_var_or_default("VIEWER_DOCUMENTS_ROOT", "documents")
+export VIEWER_DECK := env_var_or_default("VIEWER_DECK", home_directory() / ".cargo/bin/deck")
 
 # The process started by serve and up. [r] keeps pgrep from matching a command line that contains this pattern.
 viewer_process := "bash .*scripts/[r]un_viewer.sh"
