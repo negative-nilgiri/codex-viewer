@@ -71,7 +71,11 @@ def make_client(tmp_path, message_count=4, messages=None):
         SESSION_ID,
         metadata_path,
     )
-    return TestClient(create_app(settings))
+    return TestClient(
+        create_app(settings),
+        base_url="http://127.0.0.1",
+        headers={"X-Viewer-Write": "1"},
+    )
 
 
 def test_health_list_detail_and_bounded_pagination(tmp_path):
@@ -447,3 +451,45 @@ def test_code_annotation_records_its_fence_language_and_legacy_rows_get_it_too(t
         refilled = {item["id"]: item for item in client.get(path).json()["items"]}
         assert refilled[inside["id"]]["source_fence"] == "sh"
         assert refilled[whole_block["id"]]["source_fence"] is None
+
+
+def test_foreign_host_is_refused_and_viewer_hosts_work(tmp_path):
+    client = make_client(tmp_path)
+    assert client.get("/api/health", headers={"Host": "attacker.example"}).status_code == 400
+    for host in ("127.0.0.1:41730", "localhost", "box.tail1234.ts.net"):
+        assert client.get("/api/health", headers={"Host": host}).status_code == 200
+
+
+def test_foreign_host_is_refused_even_with_write_header(tmp_path):
+    client = make_client(tmp_path)
+    response = client.post("/api/sessions/discover", headers={"Host": "attacker.example"})
+    assert response.status_code == 400
+
+
+def test_every_write_endpoint_needs_the_header(tmp_path):
+    client = make_client(tmp_path)
+    session = f"/api/sessions/codex_2/{SESSION_ID}"
+    writes = [
+        ("POST", "/api/sessions/discover"),
+        ("POST", f"{session}/sync"),
+        ("POST", f"{session}/archive"),
+        ("PUT", f"{session}/title"),
+        ("DELETE", f"{session}/title"),
+        ("PUT", f"{session}/visibility"),
+        ("POST", f"{session}/annotations"),
+        ("POST", "/api/documents/x/annotations"),
+        ("PATCH", "/api/annotations/1"),
+        ("DELETE", "/api/annotations/1"),
+        ("PUT", f"{session}/bookmarks"),
+    ]
+    for method, path in writes:
+        refused = client.request(method, path, headers={"X-Viewer-Write": ""})
+        assert refused.status_code == 403, (method, path)
+        allowed = client.request(method, path)
+        assert allowed.status_code != 403, (method, path)
+
+
+def test_api_documentation_is_not_served(tmp_path):
+    client = make_client(tmp_path)
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        assert client.get(path).status_code == 404

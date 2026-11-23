@@ -118,10 +118,17 @@ export type AnnotationDraft = {
   note: string
 }
 
+// The backend refuses writes without this header (SV D9).
+const WRITE_HEADERS = { 'X-Viewer-Write': '1' }
+
 const documentCache = new Map<string, string>()
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, init)
+  const write = init?.method !== undefined
+  const response = await fetch(
+    url,
+    write ? { ...init, headers: { ...WRITE_HEADERS, ...init.headers } } : init,
+  )
   if (!response.ok) {
     let detail = `${response.status} ${response.statusText}`
     try {
@@ -306,7 +313,10 @@ export function updateAnnotation(id: number, note: string): Promise<Annotation> 
 }
 
 export async function deleteAnnotation(id: number): Promise<void> {
-  const response = await fetch(`/api/annotations/${id}`, { method: 'DELETE' })
+  const response = await fetch(`/api/annotations/${id}`, {
+    method: 'DELETE',
+    headers: WRITE_HEADERS,
+  })
   if (!response.ok) {
     let detail = `${response.status} ${response.statusText}`
     try {

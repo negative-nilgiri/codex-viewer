@@ -2,7 +2,8 @@ from contextlib import asynccontextmanager
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from .annotations import (
@@ -88,6 +89,9 @@ class AnnotationNoteInput(BaseModel):
     note: str = Field(min_length=1, max_length=20_000)
 
 
+WRITE_HEADER = "X-Viewer-Write"
+
+
 def create_app(settings: Settings | None = None):
     configured = settings or Settings.from_environment()
 
@@ -112,7 +116,31 @@ def create_app(settings: Settings | None = None):
         yield
 
     application = FastAPI(
-        title="Codex Sessions Viewer API", version="0.1.0", lifespan=lifespan
+        title="Codex Sessions Viewer API",
+        version="0.1.0",
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+
+    # A cross-site form or fetch cannot add a custom header without a CORS
+    # preflight, which this app never grants.
+    @application.middleware("http")
+    async def require_write_header(request: Request, call_next):
+        if request.method not in ("GET", "HEAD", "OPTIONS") and (
+            request.headers.get(WRITE_HEADER) != "1"
+        ):
+            return JSONResponse(
+                {"detail": f"Missing {WRITE_HEADER} header"}, status_code=403
+            )
+        return await call_next(request)
+
+    # Added last, so it runs first. The Vite proxy forwards the browser's own
+    # Host: 127.0.0.1 locally, *.ts.net through tailscale serve.
+    application.add_middleware(
+        TrustedHostMiddleware,
+        allowed_hosts=["127.0.0.1", "localhost", "*.ts.net"],
     )
 
     @application.get("/api/health")
