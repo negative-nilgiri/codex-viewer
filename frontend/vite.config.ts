@@ -1,10 +1,12 @@
 import react, { reactCompilerPreset } from '@vitejs/plugin-react'
 import babel from '@rolldown/plugin-babel'
 import { createHash, timingSafeEqual } from 'node:crypto'
+import type { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import type { Duplex } from 'node:stream'
 import { defineConfig, type Connect, type Plugin } from 'vite'
 
 // No remote loads: transcripts are agent-written, so a remote <img> would tell the sender when
@@ -30,20 +32,23 @@ const tokenPageHeaders = {
   'Content-Type': 'text/html; charset=utf-8',
 }
 
+// The field is type="text" masked by CSS (-webkit-text-security), not type="password": Chrome offers
+// to save a password field in its password manager, which may sync the token to a Google account.
+// autocomplete="off" and the data-* attributes (1Password, LastPass) are hints a browser or an
+// extension may still ignore, so a browser may still offer to remember the value.
 function tokenPage(message: string) {
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" href="data:,">
 <title>Sessions viewer token</title>
 <style>
 body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f8f7f4; color: #27272a; font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
 form { display: grid; gap: 0.75rem; width: min(24rem, calc(100vw - 2rem)); padding: 1.5rem; background: #fff; border: 1px solid #deddd8; border-radius: 0.5rem; }
 h1 { margin: 0; font-size: 1.1rem; color: #111113; }
 input, button { font: inherit; padding: 0.5rem 0.65rem; border-radius: 0.35rem; }
-input { border: 1px solid #b8b7b1; }
+input { border: 1px solid #b8b7b1; -webkit-text-security: disc; }
 button { border: 1px solid #6f4bd8; background: #6f4bd8; color: #fff; }
 p { margin: 0; color: #9f1c1c; }
 </style>
@@ -52,7 +57,7 @@ p { margin: 0; color: #9f1c1c; }
 <form method="post" action="${tokenPath}">
 <h1>Sessions viewer</h1>
 <label for="token">Access token</label>
-<input id="token" name="token" type="password" autocomplete="current-password" required autofocus>
+<input id="token" name="token" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true" required autofocus>
 ${message ? `<p role="alert">${message}</p>` : ''}
 <button type="submit">Open the viewer</button>
 </form>
@@ -121,19 +126,44 @@ async function tokenEntry(request: IncomingMessage, response: ServerResponse, to
   response.end()
 }
 
+// A websocket upgrade never passes through the connect middlewares, and Vite checks its own ws
+// token only when the client sends an Origin header. So a local process without the token could
+// open the HMR socket. Emitting 'upgrade' only for clients with the token covers every listener,
+// Vite's included, whenever they were added.
+function gateUpgrades(httpServer: EventEmitter | null, token: string) {
+  if (!httpServer) return
+  const emit = httpServer.emit
+  httpServer.emit = function (event, ...args) {
+    if (event === 'upgrade') {
+      const [request, socket] = args as [IncomingMessage, Duplex]
+      if (!hasToken(request, token)) {
+        socket.end('HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
+        return true
+      }
+    }
+    return emit.call(this, event, ...args)
+  }
+}
+
 // Every page, asset and /api request needs the token, as a cookie or a Bearer header (SHE-1100).
 // Read on start, not at config load, so `vite build` needs no token.
 function requireToken(): Plugin {
-  const gate = (): Connect.NextHandleFunction => {
+  const readToken = () => {
     const file = process.env.VIEWER_TOKEN_FILE ?? join(homedir(), '.hive', 'viewer', 'token')
     const token = readFileSync(file, 'utf8').trim()
     if (!token) throw new Error(`The viewer token file ${file} is empty. Run: just token`)
+    return token
+  }
+  const gate = (token: string): Connect.NextHandleFunction => {
     return (request, response, next) => {
       const path = URL.parse(request.url ?? '/', 'http://viewer')?.pathname
       if (path === tokenPath) {
         tokenEntry(request, response, token).catch(next)
       } else if (hasToken(request, token)) {
         next()
+      } else if (path === '/favicon.ico') {
+        // The token page has no icon; this keeps the browser's automatic request from logging a 401.
+        response.writeHead(204).end()
       } else {
         refuse(response)
       }
@@ -143,10 +173,14 @@ function requireToken(): Plugin {
     name: 'viewer-token',
     // Added here, not in a returned hook, so the gate runs before Vite's proxy and static files.
     configureServer(server) {
-      server.middlewares.use(gate())
+      const token = readToken()
+      server.middlewares.use(gate(token))
+      gateUpgrades(server.httpServer, token)
     },
     configurePreviewServer(server) {
-      server.middlewares.use(gate())
+      const token = readToken()
+      server.middlewares.use(gate(token))
+      gateUpgrades(server.httpServer, token)
     },
   }
 }

@@ -2,12 +2,12 @@
 // a fake backend behind its /api proxy. Run with `npm test`.
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { createServer, type IncomingHttpHeaders } from 'node:http'
+import { createServer, request as httpRequest, type IncomingHttpHeaders } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
-import { preview, type PreviewServer } from 'vite'
+import { createServer as createViteServer, preview, type PreviewServer, type ViteDevServer } from 'vite'
 
 const token = 'frontend-test-token-0123456789'
 const folder = mkdtempSync(join(tmpdir(), 'viewer-token-'))
@@ -127,7 +127,9 @@ test('the token page is served without the token and holds no secret', async () 
     assert.equal(response.status, 200)
     const body = await response.text()
     assert.match(body, /<form method="post" action="\/token">/)
-    assert.match(body, /name="token" type="password"/)
+    // Not type="password": Chrome would offer to save it (see tokenPage in vite.config.ts).
+    assert.match(body, /name="token" type="text" autocomplete="off"/)
+    assert.doesNotMatch(body, /type="password"|rel="icon"/)
     assert.doesNotMatch(body, new RegExp(token))
     // Its own policy lets the form post to the viewer; the app's policy forbids every form.
     const policy = response.headers.get('content-security-policy') ?? ''
@@ -136,6 +138,11 @@ test('the token page is served without the token and holds no secret', async () 
     assert.equal(response.headers.get('referrer-policy'), 'no-referrer')
     assert.equal(response.headers.get('set-cookie'), null)
   }
+})
+
+test('the browser\'s automatic favicon request gets a 204 without the token', async () => {
+  assert.equal((await request('/favicon.ico')).status, 204)
+  assert.equal((await request('/favicon.ico', { method: 'POST' })).status, 204)
 })
 
 test('a wrong token posted to the token page sets no cookie', async () => {
@@ -165,4 +172,54 @@ test('the right token posted to the token page sets an HttpOnly, SameSite=Strict
   assert.deepEqual(attributes, ['Path=/', 'Max-Age=34560000', 'HttpOnly', 'SameSite=Strict'])
   const page = await request('/', { headers: { Cookie: pair } })
   assert.equal(page.status, 200)
+})
+
+// `vite` (npm run dev) answers a websocket upgrade outside the connect middlewares.
+function upgrade(port: number, headers: Record<string, string>) {
+  return new Promise<number | 'upgraded'>((resolve, reject) => {
+    const req = httpRequest({
+      host: '127.0.0.1',
+      port,
+      path: '/',
+      headers: {
+        Connection: 'Upgrade',
+        Upgrade: 'websocket',
+        'Sec-WebSocket-Version': '13',
+        'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+        'Sec-WebSocket-Protocol': 'vite-hmr',
+        ...headers,
+      },
+    })
+    req.on('response', (response) => {
+      response.resume()
+      resolve(response.statusCode ?? 0)
+    })
+    req.on('upgrade', (_response, socket) => {
+      socket.destroy()
+      resolve('upgraded')
+    })
+    req.on('error', reject)
+    req.end()
+  })
+}
+
+test('the dev server refuses a websocket upgrade without the token and accepts it with the token', async () => {
+  const dev: ViteDevServer = await createViteServer({
+    configFile: join(import.meta.dirname, 'vite.config.ts'),
+    root: import.meta.dirname,
+    logLevel: 'silent',
+    server: { host: '127.0.0.1', port: 0 },
+  })
+  try {
+    await dev.listen()
+    const port = (dev.httpServer?.address() as AddressInfo).port
+    const refused: Record<string, string>[] = [{}, { Authorization: 'Bearer wrong' }, { Cookie: 'viewer_token=wrong' }]
+    for (const headers of refused) {
+      assert.equal(await upgrade(port, headers), 401, JSON.stringify(headers))
+    }
+    assert.equal(await upgrade(port, { Cookie: `viewer_token=${token}` }), 'upgraded')
+    assert.equal(await upgrade(port, { Authorization: `Bearer ${token}` }), 'upgraded')
+  } finally {
+    await dev.close()
+  }
 })
