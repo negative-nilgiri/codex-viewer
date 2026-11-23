@@ -154,7 +154,9 @@ export type DeckMidTurn = {
   since: string
   transcript_found: boolean
   call: DeckAction | null
+  call_state: 'in_flight' | 'no_result_since' | 'between_calls' | 'not_read' | 'no_call_read'
   size: number | null
+  error?: string
 }
 
 export type DeckNow = {
