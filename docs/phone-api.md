@@ -591,9 +591,9 @@ gather every project's owner room and lcs items, so their only door must be the 
   responses alike. On the wire, every body is `{"sealed":"…"}`.
 - **JSON** is UTF-8. The listener serializes it with `ensure_ascii=False`, so a character outside
   ASCII is written as its UTF-8 bytes, not as a `\u` escape.
-- **Size:** no response envelope exceeds 6 MiB as sent. The worst case, a 200-message thread of
-  4000 four-byte characters each, is about 3.2 MB of plaintext and about 4.3 MB sealed. The app
-  refuses a decoded response over 8 MiB.
+- **Size:** no response envelope exceeds 6 MiB as sent. For example, a 200-message thread of 4000
+  four-byte characters each is about 3.2 MB of plaintext and about 4.3 MB sealed. The app refuses a
+  decoded response over 8 MiB.
 - **Times** are RFC 3339 UTC to the second, with a `Z` suffix: `2026-11-26T17:20:05Z`. That holds
   for every time inside a body, `server_time` included. Only the `X-Phone-Time` header is Unix
   seconds. Sources that give minutes (`hive room --json`, `deck list --json`) are normalized, with
