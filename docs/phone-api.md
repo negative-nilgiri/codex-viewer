@@ -172,7 +172,7 @@ the **app listener**: it serves only the app, and it is still the only way to se
     iOS may try IPv6 first. A family left unbound could be bound by a worker, which would then
     receive the phone's requests while the listener runs (security review S1).
   - It never binds loopback or the wildcard address. It is never reached through
-    `tailscale serve`, which connects from loopback, where every local process is too (F2072).
+    `tailscale serve`, which arrives from the Mac itself, where every local process is too (F2072).
   - With a direct bind, the kernel's TCP peer address is the client's real tailnet address.
 - **What it accepts:** a request is served only when all of these hold, checked in this order:
   1. The TCP peer address is one of the phone's two tailnet addresses. They are pinned in the
@@ -201,8 +201,8 @@ Why P1 rather than sends on the listener and reads on the viewer:
 
 - The new reads gather every project's owner room, every lcs item for the owner, and the phone
   conversation. A worker today reads only its own project's owner room.
-- On the viewer, these reads would sit behind `tailscale serve`, so they would arrive from
-  loopback. There the only check is the viewer's token (SHE-1100), and that token can be stolen
+- On the viewer, these reads would sit behind `tailscale serve`, so they would arrive from the
+  Mac itself, with no address to pin. There the only check is the viewer's token (SHE-1100), and that token can be stolen
   today: blocker B1 of SHE-1100, and F2105 to F2107. SHE-1100 is parked.
 - On the listener, the phone's address pin holds for reads as well as sends, whatever SHE-1100
   becomes.
@@ -499,7 +499,7 @@ process, from this repository's backend package. It is not the viewer's backend 
   port while the listener runs, and take every connection (shown, T3). The sockets may set
   `SO_REUSEADDR`, as uvicorn does; that lets no one bind the same address (shown, T2). No uvicorn
   `reuse_port` option, no socket passed in from outside.
-- **Who starts it:** `scripts/run_viewer.sh`, beside Vite and the backend, so `just up`, `just down`
+- **Who starts it:** `scripts/run_viewer.sh`, beside the front and the backend, so `just up`, `just down`
   and `just restart` start and stop it with the viewer.
   - It starts only when `VIEWER_PHONE_BIND`, `VIEWER_PHONE_BIND6`, `VIEWER_PHONE_PEER` and
     `VIEWER_PHONE_PEER6` are all set in `.env`.
@@ -527,7 +527,7 @@ process, from this repository's backend package. It is not the viewer's backend 
     owner knows what to stop), and exit non-zero. The viewer itself keeps running (AT D38).
   - **Its exit never stops the viewer.** Today `run_viewer.sh` stops both servers as soon as either
     one exits. SHE-1138 supervises the listener apart from that loop, so a listener that gives up
-    (or crashes) leaves Vite and the backend running.
+    (or crashes) leaves the front and the backend running.
   - **Every exit that leaves the listener not serving** sends the owner a macOS notification:
     "The phone listener is not serving: run just health". That covers a bind that gave up at
     start and a later crash (security review N3). Nothing restarts it on its own, since each
@@ -1281,7 +1281,7 @@ decision. Until then, this contract describes that option.
   - after the listener starts, a second bind on each of its two addresses, with and without
     `SO_REUSEADDR` and `SO_REUSEPORT`, fails (S2);
   - a held port: the listener exits after its retries, `just health` fails and names what holds
-    the port, a notification is sent, and Vite and the backend keep running (fail closed, AT D38);
+    the port, a notification is sent, and the front and the backend keep running (fail closed, AT D38);
   - a stale state file: kill the listener with SIGKILL, then `just health` fails, even with
     another process listening on the port (N1);
   - unpinned peers closed at accept: 16 silent local connections leave the phone's request
