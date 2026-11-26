@@ -20,7 +20,8 @@ frontend (`frontend/`), run natively with `just` (uvicorn plus `vite preview`).
 - Schema changes need a `SCHEMA_VERSION` bump and a migration branch in `database.py`.
 - Raw HTML in Markdown is sanitized (`rehype-sanitize` in `MarkdownRenderer.tsx`, Mermaid `securityLevel: 'strict'`), because transcripts are agent-written and run in the viewer's origin. Do not loosen it. Agent markup (SHE-886) is allowed element by element, never as raw HTML.
 - Both servers refuse every request without the access token (`VIEWER_TOKEN_FILE`, default `~/.hive/viewer/token`). Keep the Vite plugin and the backend middleware checking it, and never put the token in a URL or a log line. Run the app on spare ports with a token file in your work folder.
-- The token page sets its `__Host-viewer_token` cookie (Secure) only for a request `tailscale serve` proxied over HTTPS from a `*.ts.net` name, and refuses `127.0.0.1`, `localhost`, IPs and plain HTTP: a browser sends a cookie to every port of its host, so a worker's server there would receive it (SHE-1100 D1). Do not loosen it. Browsers use `https://<this Mac's name>.ts.net`; scripts send `Authorization: Bearer` to `127.0.0.1`. Never run `tailscale cert` or `tailscale serve --https` for the Mac's name, and never write that name in the repository: tests use a made-up `*.ts.net` Host.
+- Never send the token to a TCP port: a worker can bind it while the viewer is down (F2382). The backend listens only on a Unix socket under `~/.hive`; `just health` and `just up` treat Vite's 401 as up and send the token only over the socket. Clients of the TCP port use `127.0.0.1`, never `localhost` (a worker can bind `[::1]`).
+- The token page sets its `__Host-viewer_token` cookie (Secure) only for a request `tailscale serve` proxied over HTTPS from a `*.ts.net` name, and refuses `127.0.0.1`, `localhost`, IPs and plain HTTP: a browser sends a cookie to every port of its host, so a worker's server there would receive it (SHE-1100 D1). Do not loosen it. Browsers use `https://<this Mac's name>.ts.net`; scripts send `Authorization: Bearer` over the backend's Unix socket. Never run `tailscale cert` or `tailscale serve --https` for the Mac's name, and never write that name in the repository: tests use a made-up `*.ts.net` Host.
 - New Markdown element components in `MarkdownRenderer.tsx` must stamp `data-source-*-line` attributes (`sourcePosition(node)`), or annotations inside them lose line information.
 
 ## Commands
@@ -35,14 +36,14 @@ cd frontend && npm ci && npm run lint && npm run build && npm test
 # Both
 just test
 
-# Run the app in the background on 127.0.0.1:41730 (ports: VIEWER_PORT, VIEWER_API_PORT); browsers open it through just tailscale-serve
+# Run the app in the background: Vite on 127.0.0.1:$VIEWER_PORT, the backend on the Unix socket $VIEWER_API_SOCKET; browsers open it through just tailscale-serve
 just setup && just up      # stop with just down; logs in data/viewer.log
 
 # Or in this terminal until Ctrl-C
 just serve
 ```
 
-`vite.config.ts` proxies `/api` to `127.0.0.1:$VIEWER_API_PORT` in both `vite` and `vite preview`; the justfile exports it.
+`vite.config.ts` proxies `/api` to the backend's Unix socket `$VIEWER_API_SOCKET` in both `vite` and `vite preview`; the justfile exports it. Hive's sandbox refuses Unix sockets, so a worker cannot run the app end to end: `npm test` skips its socket proxy test there (EPERM).
 There are no frontend unit tests of the app, so lint, the build and `npm test` (the token gate in `vite.config.ts`) are the frontend check.
 After changing frontend code, verify the UI in the running app, not only the build.
 

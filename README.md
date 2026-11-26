@@ -134,9 +134,11 @@ session** to import its visible messages. Enable **Watch** only when you want
 the open session to follow new messages.
 
 - `just up` runs `scripts/run_viewer.sh` in the background: the backend (uvicorn)
-  on `VIEWER_API_PORT` and Vite's preview server on `VIEWER_PORT`, which serves
-  the built frontend and forwards `/api` to the backend. Both bind to
-  `127.0.0.1`. The defaults are `41730` and `41731`; override either in `.env`.
+  on the Unix socket `VIEWER_API_SOCKET` and Vite's preview server on
+  `127.0.0.1:VIEWER_PORT`, which serves the built frontend and forwards `/api`
+  to the backend. The defaults are `~/.hive/viewer/api.sock` and `41730`;
+  override either in `.env`. The socket's folder is created with mode 0700, and
+  a socket file left by a stopped backend is removed at start.
 - The output of both servers goes to `data/viewer.log` (`just logs` follows it).
   If either server exits, the other one is stopped too.
 - The viewer stops when the computer restarts. Run `just up` again afterwards.
@@ -145,7 +147,8 @@ the open session to follow new messages.
   `https://<this Mac's name>.ts.net` (`tailscale serve --https=443` →
   `VIEWER_PORT`), for the Mac's browser and the phone alike; Vite accepts
   `*.ts.net` host names. It refuses to start when the viewer isn't answering.
-  `just open` opens that address.
+  `just open` opens that address; it needs `tailscale` and `jq`, and stops
+  with a message when `tailscale status` fails.
 
 After changing `.env`, `config/sources.toml`, or the application code, run
 `just restart`.
@@ -161,31 +164,45 @@ token page, `/token`.
 Browsers use the viewer only at `https://<this Mac's name>.ts.net`, through
 `just tailscale-serve`, never at `127.0.0.1` or `localhost`. A browser sends a
 cookie to every port of its host, so a cookie set at `127.0.0.1`, `localhost`
-or the tailnet IP would also go to any server an agent runs there. The HTTPS
-name keeps it from them: the cookie is Secure, and no agent can get a
-certificate for that name.
+or the tailnet IP would also go to any server an agent runs there. The cookie
+is Secure, so it never goes over plain HTTP, but it does go to every HTTPS port
+of the Mac's name: an agent can serve HTTPS on another port of that name with a
+certificate it made itself, which the browser warns about.
 
-- **Once, at install:** the tailnet needs HTTPS certificates (Tailscale admin
-  console, DNS page) before `just tailscale-serve` works. That publishes the
-  Mac's tailnet name in public certificate logs, permanently, so decide on the
-  Mac's name in Tailscale first.
-
+- **Once, at install (the owner or their CoS, never an agent):** turn on HTTPS
+  certificates for the tailnet (Tailscale admin console, DNS page) before the
+  first `just tailscale-serve`. That publishes the Mac's tailnet name in public
+  certificate logs, permanently, so decide on the Mac's name in Tailscale
+  first. When upgrading from the plain-HTTP setup, switch the old mapping off:
+  `tailscale serve --http=80 off`.
+- **Never proceed past a certificate warning** for the Mac's name, on any
+  port: the real viewer's certificate never warns, and the page behind a
+  warning would receive the cookie.
 - **The token** is a random value in `~/.hive/viewer/token` (mode 0600; hive's
   sandbox denies workers `~/.hive`). `just token` creates it when it is missing,
   and `just setup`, `just up` and `just serve` run `just token`. It never
   prints the token. `VIEWER_TOKEN_FILE` in `.env` points both servers at
   another file; `just restart` after changing it.
-- **Give it to each browser once.** Open `https://<this Mac's name>.ts.net/token`
-  on the Mac and on the phone, paste the token and press **Open the viewer**.
-  `pbcopy < ~/.hive/viewer/token` copies it on the Mac; Universal Clipboard
-  carries it to an iPhone. The page posts the token, never puts it in a URL,
-  and gets back a cookie (`__Host-viewer_token`: Secure, HttpOnly,
-  SameSite=Strict, 400 days, for that host name only). At any other address
-  (`127.0.0.1`, `localhost`, the tailnet IP, or plain HTTP) the token page
-  shows no form, answers 403, and sets no cookie.
-- **Other clients** send `Authorization: Bearer <token>`. `just health` and
-  `just up` read the token from the file and pass it to curl on stdin, so it
-  never shows in `ps`.
+- **Give it to each browser once.** Type or paste it only at
+  `https://<this Mac's name>.ts.net/token`, with no port, on the Mac and on the
+  phone, and press **Open the viewer**. `pbcopy < ~/.hive/viewer/token` copies
+  it on the Mac; Universal Clipboard carries it to an iPhone. The page posts
+  the token, never puts it in a URL, and gets back a cookie
+  (`__Host-viewer_token`: Secure, HttpOnly, SameSite=Strict, 400 days, for that
+  host name only). At any other address (`127.0.0.1`, `localhost`, the tailnet
+  IP, or plain HTTP) the token page shows no form, answers 403, and sets no
+  cookie.
+- **Scripts on the Mac** call the backend on its socket with
+  `Authorization: Bearer <token>`:
+  `curl --unix-socket ~/.hive/viewer/api.sock http://127.0.0.1/api/health`
+  plus the header. Only the owner's processes can reach the socket. A
+  credential sent to `127.0.0.1:VIEWER_PORT` goes to whatever listens there,
+  including an agent's server while the viewer is down, so `just health` and
+  `just up` send none there: Vite's 401 asking for the token counts as up, and
+  they check the backend on the socket, passing the token to curl on stdin so
+  it never shows in `ps`.
+- **Clients of the TCP port use `127.0.0.1`, never `localhost`:** an agent can
+  listen on `[::1]` at the same port, and `localhost` may resolve to it.
 - **Change the token:** delete the file, run `just token` and `just restart`,
   then give the new token to each browser again. Browsers holding the old one
   get 401. Change it too if it was ever given to a browser at `127.0.0.1`
@@ -573,7 +590,8 @@ is shown only in diagram mode and only when styled classes are present.
 
 Rendered HTML and Mermaid output are sanitized, so a transcript cannot run script
 in the viewer, and a Content-Security-Policy keeps remote images in transcripts
-from loading. Both servers bind to `127.0.0.1` and refuse every request without
+from loading. Vite binds to `127.0.0.1` and the backend to a Unix socket under
+`~/.hive`, and both refuse every request without
 the access token: a plugin in `frontend/vite.config.ts` checks it before Vite's
 proxy and static files, and a middleware in the backend checks it again. The
 token page sets its cookie only at the `https://*.ts.net` address that

@@ -218,7 +218,7 @@ export default defineConfig({
     react(),
     babel({ presets: [reactCompilerPreset()] })
   ],
-  // `vite preview` (what just serve/up runs) gets the CSP too. The justfile exports VIEWER_API_PORT.
+  // `vite preview` (what just serve/up runs) gets the CSP too. The justfile exports VIEWER_API_SOCKET.
   preview: { headers },
   server: {
     // No CSP in dev: Vite's inline React-refresh preamble would be blocked and the page stays blank.
@@ -227,10 +227,17 @@ export default defineConfig({
     allowedHosts: ['.ts.net'],
     // The app is same-origin; Vite's default CORS answers any loopback origin's preflight.
     cors: false,
-    // changeOrigin false forwards the browser's Host, so the backend checks it too.
+    // changeOrigin false forwards the browser's Host, so the backend checks it too. The backend
+    // listens on a Unix socket under ~/.hive, which no worker can reach or replace: a TCP port a
+    // worker binds while the backend is down would receive the forwarded cookie (F2382).
     proxy: {
       '/api': {
-        target: `http://127.0.0.1:${process.env.VIEWER_API_PORT ?? 41731}`,
+        // host and port only satisfy the type: with socketPath, Node connects to the socket.
+        target: {
+          socketPath: process.env.VIEWER_API_SOCKET ?? join(homedir(), '.hive', 'viewer', 'api.sock'),
+          host: '127.0.0.1',
+          port: 80,
+        },
         changeOrigin: false,
       },
     },

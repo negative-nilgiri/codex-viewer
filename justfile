@@ -1,9 +1,8 @@
 set dotenv-load := true
 set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 
-# Browser port and API port; override either in .env.
+# Browser port; override it in .env.
 export VIEWER_PORT := env_var_or_default("VIEWER_PORT", "41730")
-export VIEWER_API_PORT := env_var_or_default("VIEWER_API_PORT", "41731")
 
 # Backend settings. Recipes run from this directory, so relative paths start here.
 export VIEWER_DATABASE := "data/viewer.sqlite3"
@@ -16,12 +15,20 @@ export VIEWER_DECK := env_var_or_default("VIEWER_DECK", home_directory() / ".car
 # The access token both servers require (SHE-1100). Under ~/.hive, which hive's sandbox denies to workers.
 # Absolute, because Vite runs from frontend/ and uvicorn from here.
 export VIEWER_TOKEN_FILE := absolute_path(env_var_or_default("VIEWER_TOKEN_FILE", home_directory() / ".hive/viewer/token"))
+# The backend's Unix socket, behind Vite's /api proxy. Not a TCP port: a worker that binds one while the
+# backend is down would receive the forwarded token (F2382); workers cannot reach or replace ~/.hive.
+export VIEWER_API_SOCKET := absolute_path(env_var_or_default("VIEWER_API_SOCKET", home_directory() / ".hive/viewer/api.sock"))
 
 # The process started by serve and up. [r] keeps pgrep from matching a command line that contains this pattern.
 viewer_process := "bash .*scripts/[r]un_viewer.sh"
 
 # Curl options that send the token as a Bearer header, read from stdin so it never shows in ps.
 token_header := "printf 'header = \"Authorization: Bearer %s\"\\n' \"$(<\"$VIEWER_TOKEN_FILE\")\" | curl --config -"
+
+# True when Vite answers 401 asking for the token and the backend answers on its socket. Nothing sent to
+# the TCP port carries a credential, since a worker may be listening there while the viewer is down
+# (F2382); only the owner's processes reach the socket, so it gets the token.
+healthy := "[[ \"$(curl --silent --output /dev/null --write-out '%{http_code} %header{www-authenticate}' \"http://127.0.0.1:$VIEWER_PORT/api/health\")\" == '401 Bearer' ]] && " + token_header + " --unix-socket \"$VIEWER_API_SOCKET\" --fail --silent --output /dev/null http://127.0.0.1/api/health"
 
 # List the available commands.
 default:
@@ -92,7 +99,7 @@ up: setup
     fi
     nohup scripts/run_viewer.sh >> data/viewer.log 2>&1 &
     pid=$!
-    healthy() { {{token_header}} --fail --silent --output /dev/null "http://127.0.0.1:$VIEWER_PORT/api/health"; }
+    healthy() { {{healthy}}; }
     # Wait up to a minute, but stop waiting as soon as the script exits (for example, a port is taken).
     for _ in $(seq 120); do
         if ! kill -0 "$pid" 2>/dev/null || healthy; then break; fi
@@ -124,7 +131,7 @@ down:
         sleep 0.2
     done
     echo "The viewer didn't stop within 10 seconds. Still listening:" >&2
-    lsof -nP -iTCP:"$VIEWER_PORT" -iTCP:"$VIEWER_API_PORT" -sTCP:LISTEN >&2 || true
+    lsof -nP -iTCP:"$VIEWER_PORT" -sTCP:LISTEN "$VIEWER_API_SOCKET" >&2 || true
     exit 1
 
 # Rebuild the frontend and restart the viewer in the background.
@@ -134,9 +141,15 @@ restart: down up
 logs:
     @tail -n 100 -f data/viewer.log
 
-# Open the viewer at its tailnet HTTPS address (see tailscale-serve) in the default browser.
+# Open the viewer at its tailnet HTTPS address (see tailscale-serve) in the default browser. Needs tailscale and jq.
 open:
-    open "https://$(tailscale status --json | jq -r '.Self.DNSName | rtrimstr(".")')"
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! name=$(tailscale status --json | jq -er '.Self.DNSName | rtrimstr(".") | select(. != "")'); then
+        echo "Could not read this Mac's tailnet name from tailscale status: is Tailscale running and logged in?" >&2
+        exit 1
+    fi
+    open "https://$name"
 
 # Serve the running viewer at https://<this Mac's name>.ts.net, the only address whose token page
 # sets the cookie (SHE-1100). Needs the tailnet's HTTPS certificates, which publish the Mac's name.
@@ -146,7 +159,7 @@ tailscale-serve: health
 # Check the HTTP health endpoint.
 [no-exit-message]
 health:
-    @{{token_header}} --fail --silent --output /dev/null "http://127.0.0.1:$VIEWER_PORT/api/health" || { echo "The viewer isn't answering on port $VIEWER_PORT. Start it with: just up" >&2; exit 1; }
+    @{{healthy}} || { echo "The viewer isn't answering on port $VIEWER_PORT and socket $VIEWER_API_SOCKET. Start it with: just up" >&2; exit 1; }
     @echo "The viewer is up on http://127.0.0.1:$VIEWER_PORT"
 
 alias status := health

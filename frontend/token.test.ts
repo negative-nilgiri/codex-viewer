@@ -1,13 +1,13 @@
 // The token gate of vite.config.ts (SHE-1100), run in a real `vite preview` on a spare port, with
-// a fake backend behind its /api proxy. Run with `npm test`.
+// a fake backend on a Unix socket behind its /api proxy. Run with `npm test`.
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, request as httpRequest, type IncomingHttpHeaders } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
-import { createServer as createViteServer, preview, type PreviewServer, type ViteDevServer } from 'vite'
+import { createServer as createViteServer, loadConfigFromFile, preview, type PreviewServer, type ViteDevServer } from 'vite'
 
 const token = 'frontend-test-token-0123456789'
 const folder = mkdtempSync(join(tmpdir(), 'viewer-token-'))
@@ -17,6 +17,16 @@ const backend = createServer((request, response) => {
   response.writeHead(200, { 'Content-Type': 'application/json' })
   response.end('{"status":"ok"}')
 })
+const apiSocket = join(folder, 'api.sock')
+// hive's sandbox refuses Unix sockets (F2072, EPERM): there the proxy test is skipped with this
+// reason, and the manager runs it outside the sandbox. Any other error fails the run.
+const socketRefused = await new Promise<string | false>((resolve, reject) => {
+  backend.once('error', (error: NodeJS.ErrnoException) => {
+    if (error.code === 'EPERM') resolve(`this environment refuses Unix sockets (${error.code})`)
+    else reject(error)
+  })
+  backend.listen(apiSocket, () => resolve(false))
+})
 let server: PreviewServer
 let origin: string
 
@@ -25,8 +35,7 @@ before(async () => {
   mkdirSync(join(folder, 'dist', 'assets'), { recursive: true })
   writeFileSync(join(folder, 'dist', 'index.html'), '<!doctype html><title>app</title>')
   writeFileSync(join(folder, 'dist', 'assets', 'app.js'), 'console.log(1)')
-  await new Promise<void>((resolve) => backend.listen(0, '127.0.0.1', resolve))
-  process.env.VIEWER_API_PORT = String((backend.address() as AddressInfo).port)
+  process.env.VIEWER_API_SOCKET = apiSocket
   process.env.VIEWER_TOKEN_FILE = join(folder, 'token')
   server = await preview({
     configFile: join(import.meta.dirname, 'vite.config.ts'),
@@ -116,7 +125,7 @@ for (const [name, headers] of [
   ['the cookie', { Cookie: `__Host-viewer_token=${token}` }],
   ['the cookie among others', { Cookie: `theme=dark; __Host-viewer_token=${token}` }],
 ] as const) {
-  test(`the token as ${name} opens pages, assets and the /api proxy`, async () => {
+  test(`the token as ${name} opens pages and assets`, async () => {
     const page = await request('/', { headers })
     assert.equal(page.status, 200)
     assert.match(await page.text(), /<title>app<\/title>/)
@@ -126,17 +135,40 @@ for (const [name, headers] of [
     assert.equal((await request('/assets/app.js', { headers })).status, 200)
     // An SPA route falls back to index.html.
     assert.equal((await request('/sessions/claude/abc', { headers })).status, 200)
-
-    backendRequests.length = 0
-    const health = await request('/api/health', { headers })
-    assert.equal(health.status, 200)
-    assert.deepEqual(await health.json(), { status: 'ok' })
-    // The proxy forwards the credential, so the backend can check it too.
-    for (const [name, value] of Object.entries(headers)) {
-      assert.equal(backendRequests[0][name.toLowerCase()], value)
-    }
   })
 }
+
+test('the /api proxy targets VIEWER_API_SOCKET, by default ~/.hive/viewer/api.sock, and no TCP port', async () => {
+  const apiProxy = { target: { socketPath: apiSocket, host: '127.0.0.1', port: 80 }, changeOrigin: false }
+  assert.partialDeepStrictEqual(server.config.preview.proxy?.['/api'], apiProxy)
+  delete process.env.VIEWER_API_SOCKET
+  try {
+    const loaded = await loadConfigFromFile({ command: 'serve', mode: 'test' }, join(import.meta.dirname, 'vite.config.ts'))
+    const socketPath = join(homedir(), '.hive', 'viewer', 'api.sock')
+    assert.deepEqual(loaded?.config.server?.proxy?.['/api'], { ...apiProxy, target: { ...apiProxy.target, socketPath } })
+  } finally {
+    process.env.VIEWER_API_SOCKET = apiSocket
+  }
+})
+
+test('the /api proxy reaches the backend on its Unix socket with the credential and the browser\'s Host', { skip: socketRefused }, async () => {
+  const credentials: Record<string, string>[] = [
+    { Authorization: `Bearer ${token}` },
+    { Cookie: `__Host-viewer_token=${token}` },
+    { ...tailnet, Cookie: `__Host-viewer_token=${token}` },
+  ]
+  for (const headers of credentials) {
+    backendRequests.length = 0
+    const health = await rawRequest('GET', '/api/health', headers)
+    assert.equal(health.status, 200, JSON.stringify(headers))
+    assert.deepEqual(JSON.parse(health.body), { status: 'ok' })
+    assert.equal(backendRequests.length, 1)
+    // The backend checks the credential again, and its TrustedHost the browser's own Host.
+    const expected: Record<string, string> = { host: new URL(origin).host }
+    for (const [name, value] of Object.entries(headers)) expected[name.toLowerCase()] = value
+    for (const [name, value] of Object.entries(expected)) assert.equal(backendRequests[0][name], value, name)
+  }
+})
 
 test('the token page is served without the token through tailscale serve and holds no secret', async () => {
   for (const path of ['/token', '/token?next=/']) {

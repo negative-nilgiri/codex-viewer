@@ -21,7 +21,7 @@ Markdown documents (read-only) ──────┘              vite preview s
 
 - Backend: Python 3.14, FastAPI, standard-library `sqlite3`, managed with `uv`.
 - Frontend: React 19 + TypeScript + Vite (React Compiler enabled), `react-virtuoso`.
-- Runtime: native processes on `127.0.0.1`, started by `scripts/run_viewer.sh` through `just up` (background) or `just serve` (foreground): uvicorn on `VIEWER_API_PORT` (41731) and `vite preview` on `VIEWER_PORT` (41730), which proxies `/api`. Both refuse every request without the access token in `VIEWER_TOKEN_FILE` (default `~/.hive/viewer/token`, made by `just token`).
+- Runtime: native processes, started by `scripts/run_viewer.sh` through `just up` (background) or `just serve` (foreground): uvicorn on the Unix socket `VIEWER_API_SOCKET` (default `~/.hive/viewer/api.sock`, folder mode 0700, a stale socket file removed at start) and `vite preview` on `127.0.0.1:VIEWER_PORT` (41730), which proxies `/api` to the socket. Both refuse every request without the access token in `VIEWER_TOKEN_FILE` (default `~/.hive/viewer/token`, made by `just token`).
 
 ## Vocabulary (the code is inconsistent, so read this)
 
@@ -162,7 +162,7 @@ Notes that matter when editing:
 - Virtuoso indexes are 0-based; `message_index` from the API is 1-based. Conversions happen throughout `Transcript` (`index + 1`, `messageIndex - 1`).
 - Messages are fetched in blocks of 30 (`BLOCK_SIZE`); at most 7 blocks stay cached (`MAX_CACHED_BLOCKS`).
 - Annotation anchoring depends on the `data-source-*-line` attributes added in `MarkdownRenderer.tsx`. A new Markdown element component should call `sourcePosition(node)` or annotations inside it will lose line information.
-- `vite.config.ts` proxies `/api` to `127.0.0.1:$VIEWER_API_PORT` (default 41731) in `vite` and `vite preview`, and allows `*.ts.net` hosts for `tailscale serve`. Its `requireToken` plugin answers 401 to every request without the access token, before the proxy and static files, and serves the token page (`GET`/`POST /token`) that sets the `__Host-viewer_token` cookie, only through `tailscale serve` over HTTPS on a `*.ts.net` name (403 and no cookie anywhere else). `token.test.ts` tests it in a real `vite preview`.
+- `vite.config.ts` proxies `/api` to the Unix socket `$VIEWER_API_SOCKET` (default `~/.hive/viewer/api.sock`) in `vite` and `vite preview`, and allows `*.ts.net` hosts for `tailscale serve`. Its `requireToken` plugin answers 401 to every request without the access token, before the proxy and static files, and serves the token page (`GET`/`POST /token`) that sets the `__Host-viewer_token` cookie, only through `tailscale serve` over HTTPS on a `*.ts.net` name (403 and no cookie anywhere else). `token.test.ts` tests it in a real `vite preview`.
 
 ## Where state lives
 
@@ -187,7 +187,7 @@ source copy of a session (original and archive) shares them.
 - File writes for metadata, bookmarks, and archives are atomic (temp file + `os.replace`).
 - Document IDs are validated and resolved under the configured root; escaping it must keep failing.
 - Raw HTML in Markdown is sanitized (`rehype-sanitize`, Mermaid `strict`), and `vite.config.ts` sends a Content-Security-Policy that blocks remote images. Do not loosen either.
-- Every request to either port needs the access token (SHE-1100); the token page is the only exception, and it never passes a request on. The token never goes in a URL or a log line. The cookie is set only at `https://*.ts.net` (SHE-1100 D1): at `127.0.0.1` it would reach any server a worker binds there.
+- Every request to Vite's port or the backend's socket needs the access token (SHE-1100); the token page is the only exception, and it never passes a request on. The token never goes in a URL or a log line. The cookie is set only at `https://*.ts.net` (SHE-1100 D1): at `127.0.0.1` it would reach any server a worker binds there. No credential goes to a TCP port a worker could bind while the viewer is down (F2382): the backend is on a Unix socket under `~/.hive`, and `just health`/`just up` count Vite's 401 as up and send the token only over the socket.
 
 ## Task → where to look
 
@@ -227,6 +227,7 @@ fixtures that build tiny JSONL transcripts):
 | `test_claude.py` | Claude adapter filtering and incremental sync |
 | `test_deck.py` | Deck endpoints with a fake deck script: filters, validation, 502 cases |
 | `test_archive.py` | Archive round trip and tamper detection |
+| `test_justfile.py` | `just health` sends no credential to the TCP port |
 
 The frontend has no unit tests of the app. Its check is lint, the TypeScript/Vite build, and `npm test` (`token.test.ts`, the token gate in `vite.config.ts`).
 

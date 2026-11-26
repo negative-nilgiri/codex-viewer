@@ -1,15 +1,25 @@
 #!/usr/bin/env bash
 # Run the API and the web server until either one exits, then stop both.
 # `just serve` runs this in the foreground and `just up` in the background;
-# both export VIEWER_PORT, VIEWER_API_PORT and the VIEWER_* paths and build
+# both export VIEWER_PORT, VIEWER_API_SOCKET and the VIEWER_* paths and build
 # the frontend first.
 set -eu
 api=
 web=
 trap 'kill $api $web 2>/dev/null; wait' EXIT
 trap 'exit' INT TERM HUP
+# The backend listens only on a Unix socket, in a folder only the owner can open (SHE-1100, F2382).
+(umask 077 && mkdir -p "$(dirname "$VIEWER_API_SOCKET")")
+# uvicorn cannot bind over the socket file a stopped backend leaves; one that answers is still running.
+if [[ -S $VIEWER_API_SOCKET ]]; then
+    if curl --silent --output /dev/null --unix-socket "$VIEWER_API_SOCKET" http://127.0.0.1/api/health; then
+        echo "A viewer backend already listens on $VIEWER_API_SOCKET." >&2
+        exit 1
+    fi
+    rm -f "$VIEWER_API_SOCKET"
+fi
 uv run --project backend --frozen uvicorn session_viewer_backend.api:app \
-    --host 127.0.0.1 --port "$VIEWER_API_PORT" &
+    --uds "$VIEWER_API_SOCKET" &
 api=$!
 (cd frontend && exec node_modules/.bin/vite preview \
     --host 127.0.0.1 --port "$VIEWER_PORT" --strictPort) &
