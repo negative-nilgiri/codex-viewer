@@ -20,6 +20,7 @@ NOTIFICATION = 'display notification "The phone listener is not serving: run jus
 
 
 def environment(tmp_path, port, **extra):
+    tmp_path.chmod(0o700)
     return {
         **os.environ,
         "VIEWER_PHONE_BIND": "127.0.0.1",
@@ -32,8 +33,14 @@ def environment(tmp_path, port, **extra):
     }
 
 
-def holder(port, addresses=("127.0.0.1", "::1"), options=()):
-    """A process listening on these addresses at port, like the listener or a squatter."""
+def holder(
+    port,
+    addresses=("127.0.0.1", "::1"),
+    options=(),
+    name="session_viewer_backend.phone",
+):
+    """A process listening on these addresses at port, its command line holding name: the
+    listener's module by default, as check_phone.sh looks for."""
     code = (
         "import socket, sys, time\n"
         "held = []\n"
@@ -48,7 +55,7 @@ def holder(port, addresses=("127.0.0.1", "::1"), options=()):
         "time.sleep(60)\n"
     )
     process = subprocess.Popen(
-        [sys.executable, "-c", code], stdout=subprocess.PIPE, text=True
+        [sys.executable, "-c", code, name], stdout=subprocess.PIPE, text=True
     )
     assert process.stdout.readline() == "ready\n"
     return process
@@ -62,6 +69,20 @@ def check(tmp_path, port, *arguments, **extra):
         text=True,
         timeout=60,
     )
+
+
+def needs_ps():
+    """check_phone.sh reads the PID's command with ps, which hive's sandbox refuses."""
+    try:
+        subprocess.run(
+            ["ps", "-o", "command=", "-p", str(os.getpid())],
+            capture_output=True,
+            check=True,
+        )
+    except (OSError, subprocess.CalledProcessError) as error:
+        pytest.skip(
+            f"this environment refuses ps ({error}); run it outside hive's sandbox"
+        )
 
 
 @pytest.fixture
@@ -80,6 +101,7 @@ def test_nothing_to_check_when_the_listener_is_not_configured(tmp_path):
 
 
 def test_the_listener_alone_on_both_addresses_passes(tmp_path, stop):
+    needs_ps()
     port = free_port()
     listener = holder(port)
     stop(listener)
@@ -130,6 +152,33 @@ def test_another_listener_on_the_port_fails(tmp_path, stop):
     assert str(squatter.pid) in done.stderr
 
 
+def test_a_pid_that_is_not_the_listener_fails_even_alone_on_both_addresses(
+    tmp_path, stop
+):
+    """The PID of a crashed listener, reused by another program that took its port."""
+    needs_ps()
+    port = free_port()
+    other = holder(port, name="something-else")
+    stop(other)
+    (tmp_path / "phone.state").write_text(f"serving {other.pid}\n")
+    done = check(tmp_path, port)
+    assert done.returncode == 1
+    assert f"process {other.pid} is not the phone listener" in done.stderr
+
+
+def test_a_state_file_in_a_folder_others_can_write_is_not_trusted(tmp_path, stop):
+    port = free_port()
+    listener = holder(port)
+    stop(listener)
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o755)
+    (shared / "phone.state").write_text(f"serving {listener.pid}\n")
+    done = check(tmp_path, port, VIEWER_PHONE_STATE=str(shared / "phone.state"))
+    assert done.returncode == 1
+    assert "is not yours with mode 0700" in done.stderr
+
+
 @pytest.mark.parametrize(
     "state", ["not serving: the port is held\n", "", "starting\n", "serving x\n"]
 )
@@ -143,6 +192,7 @@ def test_a_state_other_than_serving_fails_with_it(tmp_path, state):
 
 
 def test_wait_waits_while_the_listener_starts(tmp_path, stop):
+    needs_ps()
     port = free_port()
     listener = holder(port)
     stop(listener)

@@ -22,6 +22,10 @@ if [[ ${1:-} == wait ]]; then
         sleep 0.5
     done
 fi
+# Trusted only in this instance's run folder, which no worker can write (F2405).
+if [[ $(stat -f '%u %Lp' "$(dirname "$VIEWER_PHONE_STATE")" 2>/dev/null) != "$(id -u) 700" ]]; then
+    fail "its state file's folder $(dirname "$VIEWER_PHONE_STATE") is not yours with mode 0700."
+fi
 [[ -s $VIEWER_PHONE_STATE ]] || fail "it has no state file at $VIEWER_PHONE_STATE."
 read -r word pid _ < "$VIEWER_PHONE_STATE" || true
 if [[ $word != serving || ! $pid =~ ^[0-9]+$ ]]; then
@@ -34,3 +38,6 @@ listening=$(lsof -nP -iTCP:"$port" -sTCP:LISTEN -F pn 2>/dev/null \
 if [[ $listening != "$expected" ]]; then
     fail "process $pid is not alone listening on $VIEWER_PHONE_BIND and [$VIEWER_PHONE_BIND6] at port $port."
 fi
+# A PID reused after a crash or a reboot is not the listener.
+[[ $(ps -o command= -p "$pid" 2>/dev/null) == *session_viewer_backend.phone* ]] \
+    || fail "process $pid is not the phone listener."

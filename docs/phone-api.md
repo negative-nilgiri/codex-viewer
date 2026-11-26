@@ -520,10 +520,13 @@ process, from this repository's backend package. It is not the viewer's backend 
     `scripts/run_phone.sh` writes `starting` before it starts the listener. **That file is a hint only**
     (security review N1): a listener killed without warning leaves it saying `serving`.
   - `just up` and `just health` pass only when all of these hold:
+    - the state file's folder is the owner's, with mode 0700;
     - the PID recorded in the file is alive;
     - `lsof -nP -iTCP:<port> -sTCP:LISTEN` shows that same PID listening on both of the Mac's
       tailnet addresses at that port;
-    - nothing else listens on the port.
+    - nothing else listens on the port;
+    - that PID is still the listener: its command, read with `ps`, runs
+      `session_viewer_backend.phone` (a PID reused after a crash is not).
 
     Anything else is a failure. They print a line saying another program may hold the port, list
     what `lsof` shows on that port (as the justfile already does for the viewer's ports, so the
