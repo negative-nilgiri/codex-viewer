@@ -62,6 +62,9 @@ def configuration(environ):
             address = ipaddress.ip_address(environ.get(name, ""))
         except ValueError:
             raise ConfigurationError(f"{name} is not set to an IP address.") from None
+        # check_phone.sh compares these with lsof's text, so only one spelling is accepted.
+        if str(address) != environ[name]:
+            raise ConfigurationError(f"{name} must be written {address}.")
         # Tailscale's ranges exclude loopback and the wildcard address too.
         if address.version != network.version or address not in network:
             raise ConfigurationError(f"{name} is outside Tailscale's {network} range.")
@@ -198,7 +201,11 @@ def main():
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s phone %(levelname)s %(message)s"
     )
-    state = Path(os.environ.get("VIEWER_PHONE_STATE", "data/phone.state"))
+    # In the viewer's private socket folder, so no worker can forge the PID just health trusts.
+    state = Path(
+        os.environ.get("VIEWER_PHONE_STATE")
+        or Path.home() / ".hive" / "viewer" / "phone.state"
+    )
     try:
         config = configuration(os.environ)
     except ConfigurationError as failure:

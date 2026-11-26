@@ -78,6 +78,11 @@ def test_a_good_configuration():
             {"VIEWER_PHONE_PEER6": "fd7a:115c:a1e0::1"},
             "VIEWER_PHONE_PEER6 is one of the Mac's own bind addresses",
         ),
+        (
+            {"VIEWER_PHONE_BIND6": "FD7A:115C:A1E0:0:0:0:0:1"},
+            "VIEWER_PHONE_BIND6 must be written fd7a:115c:a1e0::1",
+        ),
+        ({"VIEWER_PHONE_PEER": " 100.101.0.2"}, "VIEWER_PHONE_PEER is not set"),
         ({"VIEWER_PHONE_PORT": "0"}, "VIEWER_PHONE_PORT"),
         ({"VIEWER_PHONE_PORT": "65536"}, "VIEWER_PHONE_PORT"),
         ({"VIEWER_PHONE_PORT": "http"}, "VIEWER_PHONE_PORT"),
