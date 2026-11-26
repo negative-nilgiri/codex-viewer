@@ -1,10 +1,29 @@
 # The iPhone app's API on the work Mac (SHE-1137)
 
-Version: **v0.5** (draft: the sealed-envelope test vector, and six clarifications settled with the
-laptop side)
+Version: **v0.6** (draft: what building the Mac side settled, SHE-1138)
 
 ## Changelog
 
+- **v0.6** (2026-11-27): what building the Mac side settled (SHE-1138). **No route or field
+  changes; one new error code, `internal_error`.** Nothing changes in what the app sends.
+  - A listener bug answers a sealed and signed 500 `internal_error`, never an unsigned page.
+  - N2 is built and tested: uvicorn's h11 protocol, subclassed, closes an unpinned peer's
+    connection at accept and a connection whose request head is late by 5 seconds.
+  - The listener's state file is in the viewer's private run folder, not in `data/`, so the PID
+    `just health` trusts cannot be written by a worker. It can also say `starting`.
+  - A thread over the 6 MiB envelope cap loses messages from its far end, with `truncated: true`.
+    Any other answer over the cap is a 502.
+  - A row of `hive cos thread --json` with a `settles` value (SHE-1142's `hive cos settle`) is not
+    a tell. A settled tell still stays until the owner next writes in that thread.
+  - `running[]`'s `issue` and `title` come from deck's matching session: `mid_turn` has no issue.
+  - The lcs query also asks each item's `issue { id identifier }`, which project matching needs.
+    The address is `LCS_URL` with `/graphql` added, and sub-issues are read by the parent's id.
+  - `hive projects` prints a table, not JSON: the listener reads its first column.
+  - The four addresses in `.env` must be written in their canonical form.
+  - The 16 KiB text limit cannot be reached within 4000 characters (at most 16,000 bytes); the
+    listener checks it all the same.
+  - An overview build can take up to about 25 seconds, not 12: the owner rooms and threads are
+    read once `hive projects` has answered, and lcs can take several pages.
 - **v0.5** (2026-11-26): the sealed-envelope test vector, and six clarifications settled with the
   laptop side (SHE-1138). **No route, field or error code changes.** The clarifications pin down
   behaviour v0.4 left open, so an app built strictly from v0.4 may need to adjust to them.
@@ -26,7 +45,7 @@ laptop side)
   (N1, N2) and 3 minor findings (N3 to N5). **Nothing changes on the app side:** the routes, the
   message format, the plaintexts, the error codes and the app's behaviour are as in v0.3.
   - Connections from peers that are not pinned are closed as soon as they are accepted, before
-    uvicorn counts them, with a deadline for the request head (N2). This is proposed and untried.
+    uvicorn counts them, with a deadline for the request head (N2). Built and tested in v0.6.
   - `just health` checks the listener's PID and what `lsof` shows on both addresses, not the
     state file alone (N1).
   - A notification on every exit that leaves the listener not serving (N3).
@@ -77,7 +96,7 @@ screens:
 - **Conversation:** send a message to a project's CoS, and read the replies and what the CoS
   tells the owner.
 
-Nothing here is built yet. The viewer's live HTTP API is the list in the README ("HTTP API").
+SHE-1138 builds the Mac side (`session_viewer_backend.phone`); the README's "HTTP API" lists its routes.
 
 All examples are made up: project names, run numbers, ids, texts, times and the host name
 `example-mac.tailnet.ts.net`. No real address, key or path appears in this file, and none may be
@@ -450,7 +469,8 @@ send-only.
 **Decided in this contract (as AT P13 proposed, which AT D36 and D39 took up):** a separate
 process, from this repository's backend package. It is not the viewer's backend process.
 
-- **App and sockets:** its own FastAPI app (for example `session_viewer_backend.phone`).
+- **App and sockets:** its own ASGI app, `session_viewer_backend.phone`: one dispatcher, so nothing
+  answers before the peer, `Origin` and signature checks, and no answer leaves unsealed by mistake.
   - It makes its two listening sockets itself: IPv4 on `VIEWER_PHONE_BIND`, and IPv6 on
     `VIEWER_PHONE_BIND6` with `IPV6_V6ONLY` set.
   - It serves them with `uvicorn.Server(config).serve(sockets=[…])`.
@@ -470,11 +490,11 @@ process, from this repository's backend package. It is not the viewer's backend 
     - The same subclass starts a deadline when the connection is made: if the request head has not
       fully arrived within 5 seconds, the connection is closed. This bounds a pinned peer's
       half-sent request too.
-    - **Proposed, untried:** SHE-1138 builds it and tests that 16 silent connections from a local
-      process leave the phone's request answered. It also tests that a silent connection is
-      closed after 5 seconds. If uvicorn's protocol class cannot be subclassed this way, SHE-1138
-      reports it before choosing another way. A different way must give the same result, and must
-      not change anything the app sees.
+    - **Built and tested (v0.6):** 16 silent connections from a local process leave the phone's
+      request answered, and the same test against uvicorn's own h11 protocol gets 503. A silent
+      connection, a half-sent head, and a half-sent second head on a kept-alive connection are
+      closed after 5 seconds. A half-sent *body* is not bounded; only the pinned phone can send
+      one.
 - **Never `SO_REUSEPORT`** (security review S2). With it, a worker can bind the same address and
   port while the listener runs, and take every connection (shown, T3). The sockets may set
   `SO_REUSEADDR`, as uvicorn does; that lets no one bind the same address (shown, T2). No uvicorn
@@ -492,7 +512,9 @@ process, from this repository's backend package. It is not the viewer's backend 
   - At start, the listener tries to bind both addresses for up to 30 seconds, once a second.
     Then it exits with an error. It never serves one family without the other.
   - It writes its state (`serving` with its PID, or `not serving` with why: the port is held, the
-    address is missing) to a file under the viewer's `data/`. **That file is a hint only**
+    address is missing) to `VIEWER_PHONE_STATE`, `phone.state` in the viewer's private 0700 run
+    folder (`VIEWER_RUN_DIR`, `~/.hive/viewer`), so no worker can write the PID it records (F2405).
+    `scripts/run_phone.sh` writes `starting` before it starts the listener. **That file is a hint only**
     (security review N1): a listener killed without warning leaves it saying `serving`.
   - `just up` and `just health` pass only when all of these hold:
     - the PID recorded in the file is alive;
@@ -550,7 +572,7 @@ process, from this repository's backend package. It is not the viewer's backend 
 | Attacker | What it tries | Outcome |
 |---|---|---|
 | A local worker | Connects to the listener on loopback | Connection refused: nothing listens there |
-| A local worker | Connects to the Mac's own tailnet address and port 41732 | Closed at accept: its peer address is the Mac's, not the phone's (shown, T7; the close at accept is N2's fix, untried) |
+| A local worker | Connects to the Mac's own tailnet address and port 41732 | Closed at accept: its peer address is the Mac's, not the phone's (shown, T7; the close at accept is N2's fix, tested in SHE-1138) |
 | A local worker | Binds the wildcard address on port 41732 while the listener runs | It gets only loopback traffic, which the listener never uses (shown, T1) |
 | A local worker | Binds the listener's exact address while it runs | "Address already in use", as long as the listener never sets `SO_REUSEPORT`, which the contract forbids (shown, T2 and T3) |
 | A local worker | Binds the IPv6 side of the port while the listener runs | The listener holds the Mac's IPv6 tailnet address too. A bind on that exact address fails with every socket option, as for IPv4 (shown by the re-check). A wildcard `[::]` bind with reuse options gets no tailnet traffic, as T1 showed for IPv4. This closes T6 and M4. |
@@ -560,7 +582,7 @@ process, from this repository's backend package. It is not the viewer's backend 
 | The same page | A plain navigation or `<img>` GET (no `Origin`) | 401 `signature_missing`, unsigned. It also cannot read a cross-origin response: the listener sends no CORS headers. |
 | Another app on the phone | Calls any endpoint | 401: it has no app key (the iOS keychain is per app) |
 | Anyone | Replays a captured request | Refused: wrong address, or `nonce_reused`, or `time_skew` |
-| A local worker | Opens many connections before authentication | Each is closed at accept, before it counts toward the 16-connection limit, so it cannot lock the phone out (N2's fix, proposed, untried). Without that fix, 16 silent connections lock the phone out with an unsigned 503, while `just health` passes (shown by the re-check). |
+| A local worker | Opens many connections before authentication | Each is closed at accept, before it counts toward the 16-connection limit, so it cannot lock the phone out (N2's fix, tested in SHE-1138). Without that fix, 16 silent connections lock the phone out with an unsigned 503, while `just health` passes (shown by the re-check). |
 | A worker | Files an lcs proposal or question with the owner as decider | **Not stopped: a known limit.** It shows on the owner's list as an lcs item. See [lcs items are not authenticated](#lcs-items-are-not-authenticated) (security review S3). |
 | The owner, by mistake | Runs `just phone-key` through an agent | Refused by the command (S5) |
 | A misconfiguration | The phone's pin set to the Mac's own address | The listener refuses to start (M1) |
@@ -594,6 +616,9 @@ gather every project's owner room and lcs items, so their only door must be the 
 - **Size:** no response envelope exceeds 6 MiB as sent. For example, a 200-message thread of 4000
   four-byte characters each is about 3.2 MB of plaintext and about 4.3 MB sealed. The app refuses a
   decoded response over 8 MiB.
+  - Control characters escape to 6 bytes each in JSON, so a full thread of them would exceed the
+    cap (F2368). The listener then drops messages from the far end (the oldest without `after`,
+    the newest with it) and sets `truncated: true`. Any other answer over the cap is a 502.
 - **Times** are RFC 3339 UTC to the second, with a `Z` suffix: `2026-11-26T17:20:05Z`. That holds
   for every time inside a body, `server_time` included. Only the `X-Phone-Time` header is Unix
   seconds. Sources that give minutes (`hive room --json`, `deck list --json`) are normalized, with
@@ -621,6 +646,7 @@ gather every project's owner room and lcs items, so their only door must be the 
 | 422 | `text_invalid` | Text blank after trimming, over 4000 characters or 16 KiB, not a string, or extra fields |
 | 429 | `rate_limited` | Over a limit below; the sealed `retry_after` gives the seconds to wait |
 | 502 | `source_failed` | `hive`, `deck`, `claude` or lcs failed, timed out (10 s), or answered an unexpected shape, for a part the endpoint cannot do without |
+| 500 | `internal_error` | A bug in the listener; its log on the Mac says which (v0.6) |
 | 503 | `not_configured` | The app key is missing from the Mac's keychain |
 
 - **Rate limits** (per listener, since there is one client), counted only on requests that pass
@@ -793,7 +819,8 @@ X-Phone-Signature: 0b7cQ8m3...
 - The Mac builds the answer at most once every 15 seconds. A call within 15 seconds of the last
   build gets the same JSON again, with the same `at`.
 - The build runs its sources in parallel, each with a 10-second timeout, so a call answers within
-  about 12 seconds at worst.
+  about 25 seconds at worst: the owner rooms and threads wait for `hive projects`, and lcs can take
+  several pages.
 - The app refreshes when a screen opens and on pull-to-refresh. It polls no more than once every
   60 seconds while in the foreground, and never in the background (push is SHE-1141).
 
@@ -888,7 +915,8 @@ The plaintext inside the seal:
 - **`project`:** as for the thread.
 - **`text`** is a string, 1 to 4000 characters once trimmed (hive's `PhoneText`), and at most
   16 KiB in UTF-8 once trimmed (hive's stdin cap). The listener checks both before calling hive,
-  so a text that is short enough but over 16 KiB (many 4-byte characters) is 422 `text_invalid`,
+  so a text over 16 KiB would be 422 `text_invalid`. Within 4000 characters it cannot happen (at most
+  16,000 bytes), so this check only guards against a change to the other limit,
   not a 502. It passes the trimmed text on stdin.
 
 **Response 201** (the plaintext inside the seal):
@@ -927,9 +955,9 @@ All commands run as the owner (see [Which process runs the listener](#which-proc
 
 | Part | Source |
 |---|---|
-| The project list | `hive projects` |
+| The project list | `hive projects`, which prints psql's table, not JSON: the listener reads its first column and refuses a row that is not a plain name. A JSON form in hive would remove this parsing. |
 | `report` | `hive room owner --project <p> --peek --json` (moves no read mark, so the CoS's wake still fires). Take the newest message whose `from` is `run <n>` and whose text does not start with `hive: `. |
-| `running[]` | `deck now --json`: the `mid_turn` entries whose `run.project` is the project. `title` comes from the matching `sessions[]` entry, else the run's issue. |
+| `running[]` | `deck now --json`: the `mid_turn` entries whose `run.project` is the project. `mid_turn` has no issue: `issue` and `title` come from the `sessions[]` entry with the same `session_id`, `title` falling back to that issue, both `null` when there is none. |
 | `messageable` | The list of projects with a recorded CoS (from `hive cos start`). **SHE-1138 adds it to hive**, with a JSON form, for example `hive cos list --json` → `[{"project": "deck"}]`. Session ids are not needed and not returned. |
 | `needs[]`, kind `cos` | `hive cos thread <p> --json` for each project with a recorded CoS, read without marking (SHE-1127 D2); see [CoS tells](#cos-tells-on-the-owners-list). |
 | `needs[]`, kind `decision` and `question` | lcs's GraphQL API, `designItems` with `filter: {deciderId: <the owner's user id>, status: open}`, every page ([lcs through its GraphQL API](#lcs-through-its-graphql-api)). Proposals become `decision` and questions `question`. |
@@ -939,7 +967,8 @@ Owner rooms feed only `report`. They never feed `needs[]`.
 
 ### CoS tells on the owner's list
 
-- **What counts:** a message in a project's thread with `from: "cos"` and `answers: null`.
+- **What counts:** a message in a project's thread with `from: "cos"`, `answers: null` and no
+  `settles` value (a row of `hive cos settle`, SHE-1142, is not a tell).
   Replies (`answers` set) answer the owner, so they are not items. They show in the conversation.
 - **How long it stays:** a tell is an item until the owner writes in that project's thread after
   it (any later message with `from: "owner"`). One owner message closes every earlier tell of
@@ -974,7 +1003,7 @@ and LCS D25 keeps it that way: no `--json` is asked for, and the CLI's text is n
 The names below are from `schema/lcs.graphql` in the lcs repository (F2134, and the deck
 manager's check of 2026-11-26).
 
-- **The call:** `POST /graphql` on the lcs server, with a JSON body `{"query": …, "variables": …}`
+- **The call:** `POST` to `LCS_URL` with `/graphql` added (`LCS_URL` ends in `/api`, which lcs's proxy strips), with a JSON body `{"query": …, "variables": …}`
   and the raw API key as the whole `Authorization` header (no `Bearer`).
 - **`viewer { id }`:** the owner's user id, asked once when the listener starts. It is the user of
   the key the listener uses.
@@ -997,8 +1026,8 @@ manager's check of 2026-11-26).
 - **Paging:** `first: 50`, then `after` the connection's `pageInfo.endCursor` while
   `pageInfo.hasNextPage` is true. The listener stops at 250 items and adds a warning.
 - **Sub-issues** (for [lcs items to projects](#lcs-items-to-hive-projects)): `Issue` has no
-  children field. The listener reads them with `issues(filter: {parent: …})`, naming the parent
-  issue in `IssueFilter`'s `parent` field.
+  children field. The listener reads them with `issues(filter: {parent: {id: {eq: <id>}}})`, the
+  parent's id coming from the item's `issue { id }`.
 
 The query:
 
@@ -1010,6 +1039,7 @@ query OwnerItems($decider: String!, $after: String) {
       reference
       title
       createdAt
+      issue { id identifier }
       botActor { name }
       ... on Proposal { decideBy neededBy { identifier } }
       ... on Question { decideBy neededBy { identifier } }

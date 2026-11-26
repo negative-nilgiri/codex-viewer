@@ -674,8 +674,34 @@ names `127.0.0.1`, `localhost` and `*.ts.net`, and refuses every write (anything
 but GET, HEAD or OPTIONS) that lacks the header `X-Viewer-Write: 1` with 403. It serves no
 `/docs`, `/redoc` or `/openapi.json`.
 
-The iPhone app's planned API (SHE-1137) is not built yet and is not in the list
-below. Its contract is [docs/phone-api.md](docs/phone-api.md).
+### The iPhone app's listener
+
+The iPhone app has its own listener (`session_viewer_backend.phone`), a process
+apart from the viewer, on the Mac's two tailnet addresses at `VIEWER_PHONE_PORT`
+(41732). Its contract is [docs/phone-api.md](docs/phone-api.md). It serves only
+these three routes, never the viewer's:
+
+```text
+GET  /phone/v1/overview   the projects, their report lines and runs, and what needs the owner
+POST /phone/v1/thread     a project's phone conversation with its CoS (sealed {"project", "after"})
+POST /phone/v1/send       a message for a project's CoS, through hive cos send (sealed {"project", "text"})
+```
+
+- It accepts only the phone's two pinned addresses (`VIEWER_PHONE_PEER`,
+  `VIEWER_PHONE_PEER6`), closing other connections as soon as they are accepted,
+  then refuses any `Origin`, then needs requests signed with the app key. Every
+  body is sealed, and every answer to the phone is signed.
+- `scripts/run_viewer.sh` starts it only when `VIEWER_PHONE_BIND`,
+  `VIEWER_PHONE_BIND6`, `VIEWER_PHONE_PEER` and `VIEWER_PHONE_PEER6` are all set
+  in `.env`, each in its canonical form (as `tailscale ip` prints it). It binds
+  both addresses or neither, for up to 30 seconds, and its exit never stops the
+  viewer.
+- When it is not serving, a macOS notification says so, and `just health` and
+  `just up` fail and list what holds its port.
+- `just phone-key`, in a plain terminal and never through an agent, makes the
+  app key, stores it in the login keychain and shows it once. Restart the viewer
+  for the listener to use a new key.
+
 
 `/api/deck/sessions` and `/api/deck/now` are read-only: they run
 `deck list --json` and `deck now --json` (no shell, 10 s timeout) and return

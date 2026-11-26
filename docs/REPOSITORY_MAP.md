@@ -52,8 +52,8 @@ Markdown documents (read-only) ──────┘              vite preview s
 │   └── session_metadata.example.json
 ├── backend/                  FastAPI app, CLI, tests   (see "Backend")
 ├── frontend/                 React SPA                 (see "Frontend")
-├── scripts/                  run_viewer.sh (runs both servers), session_title.py, count_session_messages.py
-├── docs/                     This map; phone-api.md, the iPhone app's planned API contract (SHE-1137)
+├── scripts/                  run_viewer.sh (runs both servers and the phone listener), run_phone.sh and check_phone.sh (the phone listener's supervisor and health check), session_title.py, count_session_messages.py
+├── docs/                     This map; phone-api.md, the iPhone app's API contract (SHE-1137), built by `phone/`
 ├── metadata/                 Writable: session_metadata.json (titles, hidden)   (contents gitignored)
 ├── bookmarks/                Writable: bookmark backups                          (gitignored)
 ├── archives/                 Writable: archive JSONL exports                     (gitignored)
@@ -87,6 +87,7 @@ served by uvicorn) and `cli.py` (`viewer` command, also `python -m session_viewe
 | `bookmarks.py` | Read and write bookmark backup JSON files. |
 | `documents.py` | Lists and loads Markdown documents; base64url document IDs; path-escape protection. |
 | `session_metadata.py` | Atomic read/write of `session_metadata.json` (custom titles, hidden flag). |
+| `phone/` | The iPhone app's listener, a process apart from the viewer (`python -m session_viewer_backend.phone`, docs/phone-api.md): `server.py` (configuration checks, the bind of both tailnet addresses, the h11 protocol that drops unpinned peers at accept, the state file), `app.py` (one ASGI dispatcher: peer, Origin, signature, nonce, rate limits, the three routes, sealed answers), `wire.py` (HKDF, HMAC, ChaCha20-Poly1305 envelopes), `sources.py` (hive, deck, `claude agents`, lcs's GraphQL API), `key.py` (`just phone-key` and the keychain read). |
 | `deck.py` | `run_deck_json`: runs `deck <list\|now> … --json` (command from `VIEWER_DECK`) without a shell, with a timeout; any failure becomes `DeckError` (stderr only logged). |
 | `formatting.py` | `normalized_title` (whitespace, `#` prefix, shortening). |
 
@@ -174,6 +175,8 @@ Notes that matter when editing:
 | Bookmark backups | `bookmarks/<session-id>.json` | n/a |
 | Archives | `archives/<session-id>.jsonl` | n/a |
 | Transcripts, Markdown documents | Host directories, only read | Source of truth; never written |
+| The phone listener's state (`serving <pid>` or `not serving: why`), a hint for `just health` | `VIEWER_PHONE_STATE`, `phone.state` in the run folder `VIEWER_RUN_DIR` (`~/.hive/viewer`) | n/a |
+| The app key | The login keychain, service `sessions-viewer.phone-app` (`just phone-key`) | No: make a new one |
 
 Titles and the hidden flag are scoped by session UUID, not by source, so every
 source copy of a session (original and archive) shares them.
@@ -205,8 +208,9 @@ source copy of a session (original and archive) shares them.
 | Change the sidebar, session grouping, hidden sessions | `App` in `App.tsx` |
 | Change document listing or loading | `documents.py`, `DocumentViewer.tsx` |
 | Change archive format | `archive.py` and `adapters/archive.py` together (header, footer, checksum must agree) |
-| Change ports, paths, or environment (incl. `VIEWER_DECK`) | `justfile` (ports, `VIEWER_*` paths), `.env.example`, `config.py` |
-| Change how the app is started or stopped | `scripts/run_viewer.sh`, `justfile` (`up`, `down`, `serve`) |
+| Change ports, paths, or environment (incl. `VIEWER_DECK`, `VIEWER_RUN_DIR`) | `justfile` (ports, `VIEWER_*` paths), `.env.example`, `config.py` |
+| Change how the app is started or stopped | `scripts/run_viewer.sh`, `justfile` (`up`, `down`, `serve`, `health`) |
+| Change the iPhone app's listener | `docs/phone-api.md` first, then `phone/`, `scripts/run_phone.sh`, `scripts/check_phone.sh`, the `test_phone_*.py` files |
 | Change reverse proxy or static serving | `frontend/vite.config.ts` |
 | Add a CLI command | `cli.py` (and a `justfile` recipe) |
 | Style something | `frontend/src/App.css` |
@@ -222,6 +226,11 @@ fixtures that build tiny JSONL transcripts):
 | `test_sync.py` | Incremental sync, partial lines, truncation rebuild, same UUID in two sources, ambiguous prefix |
 | `test_discovery.py` | Shallow idempotent discovery, stale path repair, metadata parsing, schema migration |
 | `test_claude.py` | Claude adapter filtering and incremental sync |
+| `test_phone_app.py` | The listener's checks in order, signatures, seals, the three routes, limits, the 6 MiB cap, the vectors through the listener's own code |
+| `test_phone_sources.py` | The overview from fake hive, deck, claude and lcs: tells, reports, running, permission prompts, lcs items, each source failing alone, the subprocess environment |
+| `test_phone_server.py` | Configuration checks, the fail-closed bind of both families, second binds refused, unpinned peers dropped at accept, heads late by 5 s closed (real uvicorn on loopback) |
+| `test_phone_key.py` | `just phone-key`'s guards and its keychain write, the listener's keychain read (fake `security`) |
+| `test_phone_scripts.py` | `check_phone.sh` (stale state, squatters) and `run_phone.sh` (notification, state) |
 | `test_deck.py` | Deck endpoints with a fake deck script: filters, validation, 502 cases |
 | `test_archive.py` | Archive round trip and tamper detection |
 | `test_phone_vector.py` | Recomputes `docs/phone-api.md`'s test vectors (key derivation, signing, sealed envelopes) and checks ChaCha20-Poly1305 against RFC 8439 |

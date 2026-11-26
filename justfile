@@ -13,6 +13,15 @@ export VIEWER_BOOKMARKS_DIRECTORY := "bookmarks"
 export VIEWER_ARCHIVES_DIRECTORY := env_var_or_default("VIEWER_ARCHIVES_ROOT", "archives")
 export VIEWER_DOCUMENTS_DIRECTORY := env_var_or_default("VIEWER_DOCUMENTS_ROOT", "documents")
 export VIEWER_DECK := env_var_or_default("VIEWER_DECK", home_directory() / ".cargo/bin/deck")
+# The viewer's private run folder (mode 0700, made by run_viewer.sh). It holds the phone listener's state, so
+# no worker can forge the PID just health trusts (F2413). Absolute, because recipes and scripts share it.
+export VIEWER_RUN_DIR := absolute_path(env_var_or_default("VIEWER_RUN_DIR", home_directory() / ".hive/viewer"))
+# The iPhone app's listener (docs/phone-api.md): its port on the Mac's two tailnet addresses, which .env sets
+# (VIEWER_PHONE_BIND, VIEWER_PHONE_BIND6, VIEWER_PHONE_PEER, VIEWER_PHONE_PEER6; it runs only when all are set).
+export VIEWER_PHONE_PORT := env_var_or_default("VIEWER_PHONE_PORT", "41732")
+export VIEWER_PHONE_STATE := VIEWER_RUN_DIR / "phone.state"
+export VIEWER_HIVE := env_var_or_default("VIEWER_HIVE", home_directory() / ".cargo/bin/hive")
+export VIEWER_CLAUDE := env_var_or_default("VIEWER_CLAUDE", home_directory() / ".local/bin/claude")
 
 # The process started by serve and up. [r] keeps pgrep from matching a command line that contains this pattern.
 viewer_process := "bash .*scripts/[r]un_viewer.sh"
@@ -69,6 +78,7 @@ up: setup
     set -eu
     if pgrep -f '{{viewer_process}}' >/dev/null; then
         echo "The viewer is already running. Use just restart to rebuild and restart it."
+        scripts/check_phone.sh || { echo "The phone listener isn't serving; the viewer keeps running. Free the port, then just restart." >&2; exit 1; }
         exit 0
     fi
     echo "Building the frontend..."
@@ -87,6 +97,10 @@ up: setup
     done
     if kill -0 "$pid" 2>/dev/null && healthy; then
         echo "The viewer is up on http://127.0.0.1:$VIEWER_PORT"
+        if ! scripts/check_phone.sh wait; then
+            echo "The phone listener isn't serving; the viewer keeps running. Free the port, then just restart." >&2
+            exit 1
+        fi
         exit 0
     fi
     kill "$pid" 2>/dev/null || true
@@ -134,6 +148,7 @@ tailscale-serve: health
 health:
     @curl --fail --silent --output /dev/null "http://127.0.0.1:$VIEWER_PORT/api/health" || { echo "The viewer isn't answering on port $VIEWER_PORT. Start it with: just up" >&2; exit 1; }
     @echo "The viewer is up on http://127.0.0.1:$VIEWER_PORT"
+    @scripts/check_phone.sh || { echo "The phone listener isn't serving; the viewer keeps running. Free the port, then just restart." >&2; exit 1; }
 
 alias status := health
 
