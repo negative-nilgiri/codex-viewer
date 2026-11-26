@@ -22,14 +22,6 @@ export VIEWER_API_SOCKET := absolute_path(env_var_or_default("VIEWER_API_SOCKET"
 # The process started by serve and up. [r] keeps pgrep from matching a command line that contains this pattern.
 viewer_process := "bash .*scripts/[r]un_viewer.sh"
 
-# Curl options that send the token as a Bearer header, read from stdin so it never shows in ps.
-token_header := "printf 'header = \"Authorization: Bearer %s\"\\n' \"$(<\"$VIEWER_TOKEN_FILE\")\" | curl --config -"
-
-# True when Vite answers 401 asking for the token and the backend answers on its socket. Nothing sent to
-# the TCP port carries a credential, since a worker may be listening there while the viewer is down
-# (F2382); only the owner's processes reach the socket, so it gets the token.
-healthy := "[[ \"$(curl --silent --output /dev/null --write-out '%{http_code} %header{www-authenticate}' \"http://127.0.0.1:$VIEWER_PORT/api/health\")\" == '401 Bearer' ]] && " + token_header + " --unix-socket \"$VIEWER_API_SOCKET\" --fail --silent --output /dev/null http://127.0.0.1/api/health"
-
 # List the available commands.
 default:
     @just --list
@@ -99,13 +91,12 @@ up: setup
     fi
     nohup scripts/run_viewer.sh >> data/viewer.log 2>&1 &
     pid=$!
-    healthy() { {{healthy}}; }
     # Wait up to a minute, but stop waiting as soon as the script exits (for example, a port is taken).
     for _ in $(seq 120); do
-        if ! kill -0 "$pid" 2>/dev/null || healthy; then break; fi
+        if ! kill -0 "$pid" 2>/dev/null || scripts/check_viewer.sh 2>/dev/null; then break; fi
         sleep 0.5
     done
-    if kill -0 "$pid" 2>/dev/null && healthy; then
+    if kill -0 "$pid" 2>/dev/null && scripts/check_viewer.sh; then
         echo "The viewer is up on http://127.0.0.1:$VIEWER_PORT"
         exit 0
     fi
@@ -156,10 +147,10 @@ open:
 tailscale-serve: health
     @tailscale serve --bg --https=443 "$VIEWER_PORT"
 
-# Check the HTTP health endpoint.
+# Check that this viewer is up: its own process holds VIEWER_PORT, and the backend answers (scripts/check_viewer.sh).
 [no-exit-message]
 health:
-    @{{healthy}} || { echo "The viewer isn't answering on port $VIEWER_PORT and socket $VIEWER_API_SOCKET. Start it with: just up" >&2; exit 1; }
+    @scripts/check_viewer.sh || { echo "The viewer isn't up. Start it with: just up" >&2; exit 1; }
     @echo "The viewer is up on http://127.0.0.1:$VIEWER_PORT"
 
 alias status := health

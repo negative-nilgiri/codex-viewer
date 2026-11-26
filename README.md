@@ -198,9 +198,17 @@ certificate it made itself, which the browser warns about.
   plus the header. Only the owner's processes can reach the socket. A
   credential sent to `127.0.0.1:VIEWER_PORT` goes to whatever listens there,
   including an agent's server while the viewer is down, so `just health` and
-  `just up` send none there: Vite's 401 asking for the token counts as up, and
-  they check the backend on the socket, passing the token to curl on stdin so
-  it never shows in `ps`.
+  `just up` send none there. They first check that the viewer's own vite
+  preview is the port's only listener (its PID is in `vite.pid`, next to the
+  socket), then that it answers 401 asking for the token, then check the
+  backend on the socket, passing the token to curl on stdin so it never shows
+  in `ps`. `just tailscale-serve` runs `just health` first, so it never points
+  the Mac's name at another server.
+- **Restart window (accepted for now, SHE-1100 D2):** `tailscale serve`
+  forwards the browser's cookie to whatever holds `127.0.0.1:VIEWER_PORT`. A
+  browser left open while the viewer is down or restarting (the app polls
+  while **Watch** is on) could send it to an agent's server holding the port.
+  The check above narrows this; SHE-1147 closes it.
 - **Clients of the TCP port use `127.0.0.1`, never `localhost`:** an agent can
   listen on `[::1]` at the same port, and `localhost` may resolve to it.
 - **Change the token:** delete the file, run `just token` and `just restart`,

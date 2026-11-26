@@ -6,7 +6,9 @@
 set -eu
 api=
 web=
-trap 'kill $api $web 2>/dev/null; wait' EXIT
+pid_file=
+# || true: kill with no PID (nothing started yet) or a PID already gone must not replace the exit status.
+trap 'kill $api $web 2>/dev/null || true; wait; [[ -z $pid_file ]] || rm -f "$pid_file"' EXIT
 trap 'exit' INT TERM HUP
 # The backend listens only on a Unix socket, in a folder only the owner can open (SHE-1100, F2382).
 (umask 077 && mkdir -p "$(dirname "$VIEWER_API_SOCKET")")
@@ -24,5 +26,9 @@ api=$!
 (cd frontend && exec node_modules/.bin/vite preview \
     --host 127.0.0.1 --port "$VIEWER_PORT" --strictPort) &
 web=$!
+# check_viewer.sh sends nothing to the port unless this PID holds it (SHE-1100 D2). The folder is
+# under ~/.hive, so no worker can write the file.
+pid_file="$(dirname "$VIEWER_API_SOCKET")/vite.pid"
+echo "$web" > "$pid_file"
 # macOS bash 3.2 has no `wait -n`.
 while kill -0 "$api" 2>/dev/null && kill -0 "$web" 2>/dev/null; do sleep 1; done

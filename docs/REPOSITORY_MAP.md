@@ -21,7 +21,7 @@ Markdown documents (read-only) ──────┘              vite preview s
 
 - Backend: Python 3.14, FastAPI, standard-library `sqlite3`, managed with `uv`.
 - Frontend: React 19 + TypeScript + Vite (React Compiler enabled), `react-virtuoso`.
-- Runtime: native processes, started by `scripts/run_viewer.sh` through `just up` (background) or `just serve` (foreground): uvicorn on the Unix socket `VIEWER_API_SOCKET` (default `~/.hive/viewer/api.sock`, folder mode 0700, a stale socket file left by a crash removed at start) and `vite preview` on `127.0.0.1:VIEWER_PORT` (41730), which proxies `/api` to the socket. Both refuse every request without the access token in `VIEWER_TOKEN_FILE` (default `~/.hive/viewer/token`, made by `just token`).
+- Runtime: native processes, started by `scripts/run_viewer.sh` through `just up` (background) or `just serve` (foreground): uvicorn on the Unix socket `VIEWER_API_SOCKET` (default `~/.hive/viewer/api.sock`, folder mode 0700, a stale socket file left by a crash removed at start, vite preview's PID in `vite.pid` beside it) and `vite preview` on `127.0.0.1:VIEWER_PORT` (41730), which proxies `/api` to the socket. Both refuse every request without the access token in `VIEWER_TOKEN_FILE` (default `~/.hive/viewer/token`, made by `just token`).
 
 ## Vocabulary (the code is inconsistent, so read this)
 
@@ -52,7 +52,7 @@ Markdown documents (read-only) ──────┘              vite preview s
 │   └── session_metadata.example.json
 ├── backend/                  FastAPI app, CLI, tests   (see "Backend")
 ├── frontend/                 React SPA                 (see "Frontend")
-├── scripts/                  run_viewer.sh (runs both servers), session_title.py, count_session_messages.py
+├── scripts/                  run_viewer.sh (runs both servers), check_viewer.sh (just health), session_title.py, count_session_messages.py
 ├── docs/                     This map
 ├── metadata/                 Writable: session_metadata.json (titles, hidden)   (contents gitignored)
 ├── bookmarks/                Writable: bookmark backups                          (gitignored)
@@ -187,7 +187,7 @@ source copy of a session (original and archive) shares them.
 - File writes for metadata, bookmarks, and archives are atomic (temp file + `os.replace`).
 - Document IDs are validated and resolved under the configured root; escaping it must keep failing.
 - Raw HTML in Markdown is sanitized (`rehype-sanitize`, Mermaid `strict`), and `vite.config.ts` sends a Content-Security-Policy that blocks remote images. Do not loosen either.
-- Every request to Vite's port or the backend's socket needs the access token (SHE-1100); the token page is the only exception, and it never passes a request on. The token never goes in a URL or a log line. The cookie is set only at `https://*.ts.net` (SHE-1100 D1): at `127.0.0.1` it would reach any server a worker binds there. No credential goes to a TCP port a worker could bind while the viewer is down (F2382): the backend is on a Unix socket under `~/.hive`, and `just health`/`just up` count Vite's 401 as up and send the token only over the socket.
+- Every request to Vite's port or the backend's socket needs the access token (SHE-1100); the token page is the only exception, and it never passes a request on. The token never goes in a URL or a log line. The cookie is set only at `https://*.ts.net` (SHE-1100 D1): at `127.0.0.1` it would reach any server a worker binds there. No credential goes to a TCP port a worker could bind while the viewer is down (F2382): the backend is on a Unix socket under `~/.hive`, and `scripts/check_viewer.sh` (`just health`, `just up`) contacts the port only if the PID in `vite.pid` (written by `run_viewer.sh` next to the socket) is its only listener, counts Vite's 401 as up, and sends the token only over the socket. Through `tailscale serve` the browser's cookie still reaches the TCP port, so a worker holding it during a restart could receive it (SHE-1100 D2; SHE-1147 closes it).
 
 ## Task → where to look
 
@@ -208,7 +208,7 @@ source copy of a session (original and archive) shares them.
 | Change document listing or loading | `documents.py`, `DocumentViewer.tsx` |
 | Change archive format | `archive.py` and `adapters/archive.py` together (header, footer, checksum must agree) |
 | Change ports, paths, or environment (incl. `VIEWER_DECK`, `VIEWER_TOKEN_FILE`) | `justfile` (ports, `VIEWER_*` paths), `.env.example`, `config.py` |
-| Change how the app is started or stopped | `scripts/run_viewer.sh`, `justfile` (`up`, `down`, `serve`) |
+| Change how the app is started or stopped | `scripts/run_viewer.sh`, `scripts/check_viewer.sh`, `justfile` (`up`, `down`, `serve`, `health`) |
 | Change reverse proxy or static serving | `frontend/vite.config.ts` |
 | Change the access token check or the token page | `requireToken` in `frontend/vite.config.ts` and `require_token` in `api.py` together, `justfile` (`token`, `token_header`) |
 | Add a CLI command | `cli.py` (and a `justfile` recipe) |
