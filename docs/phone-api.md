@@ -1,8 +1,26 @@
 # The iPhone app's API on the work Mac (SHE-1137)
 
-Version: **v0.4** (draft, after the security re-check of v0.3)
+Version: **v0.5** (draft: the sealed-envelope test vector, and six clarifications settled with the
+laptop side)
 
 ## Changelog
+
+- **v0.5** (2026-11-26): the sealed-envelope test vector, and six clarifications settled with the
+  laptop side (SHE-1138). **No route, field or error code changes.** The clarifications pin down
+  behaviour v0.4 left open, so an app built strictly from v0.4 may need to adjust to them.
+  - The [test vector](#signed-and-sealed-messages) gains a sealed `POST /phone/v1/send` and its
+    201 response, with exact envelope bytes and a multi-byte UTF-8 plaintext.
+    `backend/tests/test_phone_vector.py` recomputes every row of both tables from their inputs.
+  - Padding rounds up: `(-len) % 256` spaces, so a plaintext of exactly 256 bytes gets none.
+  - Each side hashes the body bytes as received and parses the envelope as JSON, never comparing
+    it to a canonical form. The app writes `{"sealed":"…"}` with no space, and so does the
+    listener.
+  - A response envelope has `sealed` as its only key. The app refuses any other key.
+  - `time_skew`'s `server_time` is RFC 3339 UTC to the second, with a `Z` suffix. Only the
+    `X-Phone-Time` header is Unix seconds.
+  - `rate_limited`'s `retry_after` is an integer number of seconds, at least 1.
+  - JSON is UTF-8, serialized with `ensure_ascii=False`. No response envelope exceeds 6 MiB, and
+    the app refuses a decoded response over 8 MiB.
 
 - **v0.4** (2026-11-26): applies the security re-check of v0.3 (security run 1289): 2 should-fix
   (N1, N2) and 3 minor findings (N3 to N5). **Nothing changes on the app side:** the routes, the
@@ -290,15 +308,22 @@ query and use only ASCII letters and `/`.
 JSON object, and nothing else:
 
 ```json
-{"sealed": "<base64url without padding of: 12-byte nonce, then ciphertext, then 16-byte tag>"}
+{"sealed":"<base64url without padding of: 12-byte nonce, then ciphertext, then 16-byte tag>"}
 ```
+
+- **Writing and reading it:**
+  - The app writes the envelope as above, with no space, and so does the listener.
+  - Each side hashes the body bytes **as received** for the signature, then parses them as JSON.
+    Neither side compares them to a canonical form, so other whitespace is still accepted.
+  - A response envelope has `sealed` as its only key, and the app refuses any other key.
 
 - The cipher is ChaCha20-Poly1305 (RFC 8439), keyed with the sealing key, with a fresh random
   12-byte nonce for every body. CryptoKit's `ChaChaPoly.SealedBox.combined` has exactly this
   layout. On the Mac, `cryptography`'s `ChaCha20Poly1305` makes it.
 - The plaintext is the UTF-8 JSON that each endpoint section shows. Before sealing, it is padded
-  with trailing spaces (still valid JSON) to the next multiple of 256 bytes. The sealed size then
-  tells a squatter only roughly how long a text is.
+  with trailing spaces (still valid JSON), rounding up to a multiple of 256 **bytes**: it gets
+  `(-len) % 256` spaces, where `len` is its length in UTF-8 bytes. A plaintext of exactly 256 bytes
+  gets none. The sealed size then tells a squatter only roughly how long a text is.
 - **Associated data** ties each body to its own exchange, so a sealed body cannot be moved to
   another request or response. It is the exact string below, joined by `\n`:
   - for a request: `request`, then the method, the request target, `X-Phone-Time` and
@@ -312,7 +337,8 @@ JSON object, and nothing else:
 
 - that all three headers are there and well formed, else 401 `signature_missing`;
 - that `X-Phone-Time` is within 60 seconds of its own clock, else 401 `time_skew`. The body then
-  carries `server_time`, so the app can say that the phone's clock is off;
+  carries `server_time` (RFC 3339 UTC, e.g. `2026-11-26T17:20:05Z`), so the app can say that the
+  phone's clock is off;
 - the signature, compared in constant time, else 401 `signature_invalid`;
 - that the nonce has not been seen in the last 120 seconds, else 401 `nonce_reused`. A nonce is
   recorded only after its signature passed, so unauthenticated requests never fill the cache.
@@ -321,8 +347,8 @@ JSON object, and nothing else:
 
 **Which responses are signed and sealed:** every response to a request that came from one of the
 phone's pinned addresses **and** carried a well-formed `X-Phone-Nonce`, errors included. The body
-is sealed as above, and `X-Phone-Signature` is base64url of HMAC-SHA256(signing key, response
-string). The response string is:
+is sealed as above, and `X-Phone-Signature` is base64url without padding of HMAC-SHA256(signing
+key, response string). The response string is:
 
 ```text
 response
@@ -336,8 +362,10 @@ content. These are a 403 (a wrong peer, or `Origin`) and a 401 `signature_missin
 missing or malformed. A 403 is never signed: otherwise any tailnet device or local worker could
 collect valid signatures over nonces it chose.
 
-**Test vector** (made-up key; computed with Python's standard library, and its HKDF code checked
-against RFC 5869's test case 3):
+**Test vector** (made-up key). It was first computed with Python's standard library, with its HKDF
+code checked against RFC 5869's test case 3. `backend/tests/test_phone_vector.py` recomputes every
+row of this table and of the sealed-envelope table below with `cryptography`, and checks that
+package's ChaCha20-Poly1305 against RFC 8439's AEAD test vector (section 2.8.2).
 
 | Input or output | Value |
 |---|---|
@@ -347,10 +375,42 @@ against RFC 5869's test case 3):
 | Request | `GET /phone/v1/overview`, `X-Phone-Time: 1795713600`, `X-Phone-Nonce: oKGio6SlpqeoqaqrrK2urw` (the bytes 0xa0 to 0xaf), no body |
 | `X-Phone-Signature` | `VvoAq8gEgJxmLVd7cBEQrSpIaurHjXtisaLB6Dy0teo` |
 
-A sealed-envelope vector (a fixed AEAD nonce, a padded plaintext, its associated data and the
-resulting envelope and response signature) is still to be added. `cryptography` was not
-installed where v0.3 was written. SHE-1138 adds it to this table as its first step, before the
-listener, so that SHE-1139 can test its sealing without waiting for the Mac side.
+**Sealed-envelope vector:** a `POST /phone/v1/send` and its 201 response, with the same app key
+and so the same signing and sealing keys.
+
+- `\n` below stands for one line feed byte (0x0a).
+- The two AEAD nonces are fixed here only so the vector can be reproduced. A real body gets a
+  fresh random nonce.
+- Both plaintexts are compact JSON (`ensure_ascii=False`, no space after `:` or `,`).
+- The request plaintext is 208 characters (209 UTF-16 code units) but 268 UTF-8 bytes. Padding by
+  a character count instead of a byte count gives a different envelope.
+- Seal the plaintext bytes exactly as given here, and check them against their SHA-256 first.
+  Re-encoding them (for example with Swift's `JSONEncoder`, which may reorder keys and escape
+  `/`), or an editor's Unicode normalization when copying, changes them.
+
+| Input or output | Value |
+|---|---|
+| Request: method and target | `POST /phone/v1/send` |
+| Request: `X-Phone-Time` | `1795713660` |
+| Request: `X-Phone-Nonce` | `sLGys7S1tre4ubq7vL2-vw` (the bytes 0xb0 to 0xbf) |
+| Request: plaintext | `{"project":"deck","text":"Pause the contract until I answer Q1. Café first, then the résumé of the review — padding counts bytes, never characters ✓ 🚀 «déjà vu», naïve façade, 日本語のテスト, Ελληνικά, ありがとうございます。"}` |
+| Request: plaintext SHA-256 (hex) | `e8a70e573722fed932790353b5d7476bd0ac8d7e9b5936563046404b841c34a3` |
+| Request: plaintext bytes, unpadded | `268` |
+| Request: plaintext bytes, padded | `512` (244 trailing spaces) |
+| Request: associated data | `request\nPOST\n/phone/v1/send\n1795713660\nsLGys7S1tre4ubq7vL2-vw` |
+| Request: AEAD nonce (hex) | `c0c1c2c3c4c5c6c7c8c9cacb` |
+| Request: body as sent | `{"sealed":"wMHCw8TFxsfIycrL9_iCgMhLvjkR3bZarcShPEJNZNo5Z5VqmniLFRZ4a0ohIBdX4Yd_VMdQ_g7z33I_rbeO4su04xIUM7jB8ubfI1ceFMSoR9vTMcaE-rVsAtq4g-aXNob19tKYItgD3zavV5WQQ3kbi444wgf1Ldhub81InKnU5axPvIKLaAqgVoqGPU51m0kRQg01liJrpwAevAhfylnvAht_aRhuM7RxWU8-DbXJthVuxte-WouBemc8hn8H2sRtS9aLswgzGJ2c1jvQg0ObuD0zwIorVZo7M9Liqm7OgvtrJ0xox8pw3YDFEU7s_tPtIUb07PCMdcASYcreOIs4zEubaoRn_z611jt4ZkBSs19xkkfIdmj0KAI1eKT1jsBaq0sXYfVJvrrKOKWGneE4cFndbpRuctNMVcXFfXFJ31L4jeRG4q_kUsJ0EjzoEfWozRHB5qtO8oe4-PbsHEtQl6U0F47VHNp_CwfTHQpHaLwFEWRfOY5IsHLW1KiowxeqWT1Fn6czu4YLXKAN7DFIFH03IcQXEsaDSZHWJwoEajQ4x2hziEhTAHfZcQJ4QAgZwkmFBkkgz_B5nKVFR5bB8w9Z2tjttdaCECGiTIBFEE63vTt_9LL1Kx4KaLs7ZZcm4oX-tz4K7ygkyg9OGFEpejW2Qci0UAFLMZRnmnxcXAe5kjzsmcxLghq1vjKWzUqtD81ZiEbhp2ss"}` |
+| Request: body SHA-256 (hex) | `08fce8de32c98a308c5d9be219410b038544b6c4d516af2e2e4950aaacd117a4` |
+| Request: `X-Phone-Signature` | `FN7IBWB9Yrn7dzAtI-d7TxKyiSh0JjsVbZTIcqR4VTs` |
+| Response: status | `201` |
+| Response: plaintext | `{"id":15,"project":"deck"}` |
+| Response: plaintext bytes, unpadded | `26` |
+| Response: plaintext bytes, padded | `256` (230 trailing spaces) |
+| Response: associated data | `response\n201\nsLGys7S1tre4ubq7vL2-vw` |
+| Response: AEAD nonce (hex) | `d0d1d2d3d4d5d6d7d8d9dadb` |
+| Response: body as sent | `{"sealed":"0NHS09TV1tfY2drbVUySvM6RwIc1T4Sd4jRrjxuAFjxxwcl2W1qPqAzStwEvgLRI27joVIR1La1ColTYIofVNHs9Vtiovj-RG-DGrhzprhi6JbKZKsY1CplK2MtFJfvKLBoRVrKrJABE-at1_k408zzdvk1kmxTRIhat5JiPdfK11D4AJ325UjzcPB8bUamQJn8VDzyD89g91WcTu4YFsynh0OG6r_01dmkooLJzRMrt88WfhO5KCB4LD6MPOAmZQP9hN7wPtgFPc_4Pn8-cC3pPyQtXZg_HpR_TcSTYkAOdwmJes6fxjsrZcuCm6Oe51V9Ir8YCabvlsmttfhZUrLX4fkuIJlZbZNtiWxDfBI6utlg7rNcJcYPV9v8"}` |
+| Response: body SHA-256 (hex) | `b917757e4205ba08bd9a616b6d6dad52391e19d0b6f8aaad411eed02d5c00dae` |
+| Response: `X-Phone-Signature` | `jQvo3QlajtlT2mNGy71PMNBWEntCc8hW1qgJY9TFwO0` |
 
 **What the app does with an answer it cannot check** (no signature, a wrong signature, or a seal
 that does not open):
@@ -528,16 +588,25 @@ gather every project's owner room and lcs items, so their only door must be the 
   signed and sealed by the rule in [Signed and sealed messages](#signed-and-sealed-messages): every
   response to a request from the phone's addresses with a well-formed nonce.
 - **The JSON in each endpoint section is the plaintext** inside the seal, for requests and
-  responses alike. On the wire, every body is `{"sealed": "…"}`.
-- **Times** are RFC 3339 UTC to the second: `2026-11-26T17:20:05Z`. Sources that give minutes
-  (`hive room --json`, `deck list --json`) are normalized, with `:00` seconds.
+  responses alike. On the wire, every body is `{"sealed":"…"}`.
+- **JSON** is UTF-8. The listener serializes it with `ensure_ascii=False`, so a character outside
+  ASCII is written as its UTF-8 bytes, not as a `\u` escape.
+- **Size:** no response envelope exceeds 6 MiB as sent. The worst case, a 200-message thread of
+  4000 four-byte characters each, is about 3.2 MB of plaintext and about 4.3 MB sealed. The app
+  refuses a decoded response over 8 MiB.
+- **Times** are RFC 3339 UTC to the second, with a `Z` suffix: `2026-11-26T17:20:05Z`. That holds
+  for every time inside a body, `server_time` included. Only the `X-Phone-Time` header is Unix
+  seconds. Sources that give minutes (`hive room --json`, `deck list --json`) are normalized, with
+  `:00` seconds.
 - **Text:** every string is plain text written by agents or by the owner. The app shows it as
   plain text: no Markdown, HTML or link detection, and no tappable URLs in v1.
 - **Errors** have one plaintext shape: `{"error": "<code>", "detail": "<one sentence a person can act on>"}`.
   - `detail` is a fixed sentence chosen by the listener, never an exception's text. It never
     holds a key, an address, a path, a server name or message text.
-  - For `time_skew`, the plaintext also has `"server_time"`. For `rate_limited`, it also has
-    `"retry_after"` (seconds).
+  - For `time_skew`, the plaintext also has `"server_time"`: the Mac's time, as an RFC 3339 UTC
+    string like every time in a body, e.g. `"2026-11-26T17:20:05Z"`.
+  - For `rate_limited`, it also has `"retry_after"`: an integer number of seconds to wait, at
+    least 1, e.g. `"retry_after": 12`.
 
 | Status | `error` | When |
 |---|---|---|
@@ -744,7 +813,7 @@ X-Phone-Time: 1795713630
 X-Phone-Nonce: Vx8kQ2mN5bT0pL7cR3sA_w
 X-Phone-Signature: Zr4Tq1...
 
-{"sealed": "…"}
+{"sealed":"…"}
 ```
 
 ```json
@@ -805,7 +874,7 @@ X-Phone-Time: 1795713660
 X-Phone-Nonce: Rk2pW8xYc0Qm4Vb6Ns1t_g
 X-Phone-Signature: Hq9Lr2...
 
-{"sealed": "…"}
+{"sealed":"…"}
 ```
 
 The plaintext inside the seal:
@@ -1190,7 +1259,8 @@ decision. Until then, this contract describes that option.
   - the configuration checks: a pin equal to a bind address, or outside Tailscale's ranges, is
     refused (M1);
   - `just phone-key` refuses without a terminal, and under `CLAUDECODE` or `HIVE_RUN_ID` (S5);
-  - the test vector above, and the sealed-envelope vector SHE-1138 adds to it;
+  - the listener's signing and sealing code against the test vector and the sealed-envelope
+    vector above (`backend/tests/test_phone_vector.py` already checks the vectors themselves);
   - the lcs key absent from subprocesses' environment; `warnings[]` and `detail` fixed sentences;
     no lcs call to a non-HTTPS address (S4);
   - 413, 415 and 422 bodies;
@@ -1218,7 +1288,8 @@ decision. Until then, this contract describes that option.
   send.
 - **Fixtures:** until SHE-1138 is live, use this file's example plaintexts as fixtures. The
   signature code is tested against the [test vector](#signed-and-sealed-messages), and the seal
-  code against the sealed-envelope vector once SHE-1138 adds it.
+  code against the sealed-envelope vector: seal the request plaintext to the exact body, and open
+  the response body to its plaintext.
 - **AT D53:**
   - A project with `needs == 0` is one line, built on the phone from its fields. For example:
     `meadow: 2 runs working, nothing for you`, or `meadow: nothing running, nothing for you`.

@@ -224,6 +224,7 @@ fixtures that build tiny JSONL transcripts):
 | `test_claude.py` | Claude adapter filtering and incremental sync |
 | `test_deck.py` | Deck endpoints with a fake deck script: filters, validation, 502 cases |
 | `test_archive.py` | Archive round trip and tamper detection |
+| `test_phone_vector.py` | Recomputes `docs/phone-api.md`'s test vectors (key derivation, signing, sealed envelopes) and checks ChaCha20-Poly1305 against RFC 8439 |
 
 The frontend has no unit tests. Its check is lint plus the TypeScript/Vite build.
 
