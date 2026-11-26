@@ -674,6 +674,9 @@ names `127.0.0.1`, `localhost` and `*.ts.net`, and refuses every write (anything
 but GET, HEAD or OPTIONS) that lacks the header `X-Viewer-Write: 1` with 403. It serves no
 `/docs`, `/redoc` or `/openapi.json`.
 
+The iPhone app's planned API (SHE-1137) is not built yet and is not in the list
+below. Its contract is [docs/phone-api.md](docs/phone-api.md).
+
 `/api/deck/sessions` and `/api/deck/now` are read-only: they run
 `deck list --json` and `deck now --json` (no shell, 10 s timeout) and return
 their JSON as is (`{"sessions": [...]}` and `{minutes, at, sessions, mid_turn}`).

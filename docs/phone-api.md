@@ -1,0 +1,862 @@
+# The iPhone app's API on the work Mac (SHE-1137)
+
+Version: **v0.1** (draft, before the security review)
+
+## Changelog
+
+- **v0.1** (2026-11-26): the first draft. It has three endpoints, the app listener and its
+  signed requests. It settles open point 2 (sessions waiting on a permission prompt) and details
+  the options for SHE-1137 Q1. Two choices are marked "proposed, for the owner".
+
+## What this is
+
+This is the contract between the native iPhone app (SHE-1139, built on the owner's laptop) and
+the work Mac (SHE-1138, built in this repository and in hive). Both sides build against it. Parent
+issue: SHE-1135. The app's first version does the Signal relay's job (AT D57). It has three
+screens:
+
+- **Overview:** where each hive project stands, with what waits on the owner first.
+- **The owner's list:** what needs the owner.
+- **Conversation:** send a message to a project's CoS, and read the replies.
+
+Nothing here is built yet. The viewer's live HTTP API is the list in the README ("HTTP API").
+
+All examples are made up: project names, run numbers, ids, texts, times and the host name
+`example-mac.tailnet.ts.net`. No real address, key or path appears in this file, and none may be
+added.
+
+**Words.**
+- **Project:** a hive project, the name that `hive projects`, the owner rooms and
+  `hive cos send <project>` use, for example `deck`.
+- **The app listener:** the HTTP process that this contract adds on the work Mac (see Access).
+- **The app key:** the app's credential (see The app key).
+- **Item:** one entry in the owner's list.
+
+## Contents
+
+1. [Map: SHE-1137's coverage items to sections](#map-she-1137s-coverage-items-to-sections)
+2. [Access](#access): the app listener, transport, the app key, signed requests, where replies
+   are read, which process runs the listener
+3. [Threat model](#threat-model)
+4. [Common rules for every endpoint](#common-rules-for-every-endpoint)
+5. [GET /phone/v1/overview](#get-phonev1overview): the overview and the owner's list
+6. [GET /phone/v1/projects/{project}/thread](#get-phonev1projectsprojectthread)
+7. [POST /phone/v1/projects/{project}/messages](#post-phonev1projectsprojectmessages)
+8. [Where each part of the overview comes from](#where-each-part-of-the-overview-comes-from)
+9. [Sessions waiting on a permission prompt (open point 2, settled)](#sessions-waiting-on-a-permission-prompt-open-point-2-settled)
+10. [SHE-1137 Q1: where "what needs the owner" comes from (the owner decides)](#she-1137-q1-where-what-needs-the-owner-comes-from-the-owner-decides)
+11. ["Not now" (on the phone only)](#not-now-on-the-phone-only)
+12. [Choices: proposed for the owner, and settled here](#choices-proposed-for-the-owner-and-settled-here)
+13. [Notes for SHE-1138 (Mac side)](#notes-for-she-1138-mac-side)
+14. [Notes for SHE-1139 (the app)](#notes-for-she-1139-the-app)
+
+## Map: SHE-1137's coverage items to sections
+
+| SHE-1137 "What it covers" | Where |
+|---|---|
+| Overview: the projects, each with its manager's latest report line and what is running | [GET /phone/v1/overview](#get-phonev1overview), `projects[]`; [sources](#where-each-part-of-the-overview-comes-from) |
+| Overview: what waits on the owner, listed first | `needs[]` in the same response |
+| Overview: a project with nothing for the owner takes one line (AT D53) | `projects[].needs == 0`; [Notes for SHE-1139](#notes-for-she-1139-the-app) |
+| The owner's list: a decision or question for the owner, a blocker, a session waiting on a prompt; news kept apart (SHE-1127 D1) | `needs[]` and its `kind`; [Q1](#she-1137-q1-where-what-needs-the-owner-comes-from-the-owner-decides); [open point 2](#sessions-waiting-on-a-permission-prompt-open-point-2-settled) |
+| "Not now" only on the phone, 3 hours by default (AT D50, D52), no write endpoint | ["Not now"](#not-now-on-the-phone-only) |
+| Conversation: send to a project's CoS with `hive cos send`, never typed into a pane (AT D36) | [POST …/messages](#post-phonev1projectsprojectmessages) |
+| Conversation: read the thread as `hive cos thread` gives it | [GET …/thread](#get-phonev1projectsprojectthread) |
+| Conversation: which projects can be messaged | `projects[].messageable`; [sources](#where-each-part-of-the-overview-comes-from) |
+| Access: the listener binds the tailnet address, and accepts only the app's IP, its credential and no `Origin` (AT D36, D39) | [The app listener](#the-app-listener) |
+| Access: how reads are reached (plain HTTP, ATS exception for `ts.net`, HTTPS left to the owner) | [Transport](#transport) |
+| Access: the credential, one or two (AT D37 vs D39) | [The app key](#the-app-key); [choice P1](#choices-proposed-for-the-owner-and-settled-here) |
+| Access: where replies are read | [Where replies are read](#where-replies-are-read) |
+| Access: replay | [Signed requests and responses](#signed-requests-and-responses) |
+| Every endpoint: method, path, request and response JSON, errors, limits | [Common rules](#common-rules-for-every-endpoint), then one section per endpoint |
+| Open point 1 (Q1) | [Q1](#she-1137-q1-where-what-needs-the-owner-comes-from-the-owner-decides) |
+| Open point 2 (permission prompts) | [Sessions waiting on a permission prompt](#sessions-waiting-on-a-permission-prompt-open-point-2-settled) |
+| SHE-1135: how an lcs item is matched to a hive project | [lcs items to projects](#lcs-items-to-hive-projects) |
+
+## Access
+
+### The app listener
+
+**Proposed, for the owner (P1):** one process serves **every** endpoint of this contract. It
+handles reads as well as sends. AT D36 and D39 call it the "send-only listener". Here it becomes
+the **app listener**: it serves only the app, and it is still the only way to send.
+
+- **Where it listens:** it binds the work Mac's own tailnet address, on its own port (default
+  41732, `VIEWER_PHONE_PORT`). It never binds loopback or the wildcard address. It is never
+  reached through `tailscale serve`.
+  - `tailscale serve` connects from loopback, where every local process is too (F2072).
+  - With a direct bind, the kernel's TCP peer address is the client's real tailnet address.
+- **What it accepts:** a request is served only when all of these hold, checked in this order:
+  1. The TCP peer address equals the phone's tailnet address. It is pinned in the Mac's
+     configuration (`VIEWER_PHONE_PEER` in the viewer's gitignored `.env`). Otherwise the answer
+     is 403 `peer_refused`.
+     - Both the bind and the pin are the IPv4 tailnet addresses, so they are the same family.
+       MagicDNS gives the Mac's name an IPv6 address too; a connection over IPv6 is refused, and
+       the app must still reach the IPv4 address ([Notes for SHE-1139](#notes-for-she-1139-the-app)).
+     - WireGuard drops packets whose source does not match the sending device's key. So no
+       process on the Mac, and no other tailnet device, can send from the phone's address.
+  2. The request has no `Origin` header. Otherwise 403 `origin_refused`.
+     - Browsers add `Origin` to every request that is not GET or HEAD, and to every
+       cross-origin fetch. This shuts out any web page, including Safari on the phone itself,
+       which shares the phone's tailnet address.
+  3. The request is signed with the app key ([Signed requests and responses](#signed-requests-and-responses)).
+     Otherwise 401.
+- **What it serves:** only the three routes below, under `/phone/v1/`. The viewer's routes
+  (transcripts, documents, annotations, `/api/deck/*`) are not served there. Every other path
+  answers 404 once checks 1 to 3 have passed, and 403 or 401 before that.
+- **Proxy headers:** it runs with `--no-proxy-headers` (uvicorn), so `X-Forwarded-For` and
+  similar headers are never taken as the peer address.
+
+Why P1 rather than sends on the listener and reads on the viewer:
+
+- The new reads gather every project's owner room, every lcs item for the owner, and the phone
+  conversation. A worker today reads only its own project's owner room.
+- On the viewer, these reads would sit behind `tailscale serve`, so they would arrive from
+  loopback. There the only check is the viewer's token (SHE-1100), and that token can be stolen
+  today: blocker B1 of SHE-1100, and F2106. SHE-1100 is parked.
+- On the listener, the phone's address pin holds for reads as well as sends, whatever SHE-1100
+  becomes.
+- The app needs one host, one port and one credential.
+
+What P1 does **not** change: AT D37 item 3 still holds. SHE-1100 lands before any phone text
+flows. Phone text reaches the CoS's transcript through `hive cos inbox`, and the viewer serves
+that transcript to any local process until SHE-1100 is installed (F2093). The order of SHE-1138
+after SHE-1100 stays.
+
+If the owner rejects P1, the same endpoints move under the viewer's `/api/phone/v1/`, reached
+through `tailscale serve`. The app then carries two credentials: the viewer's token for reads
+(AT D37) and the app key for sends. The request and response bodies do not change.
+
+### Transport
+
+- **Plain HTTP over the tailnet.** The app calls `http://example-mac.tailnet.ts.net:41732/phone/v1/…`.
+  - Tailscale's WireGuard tunnel encrypts and authenticates the traffic between the two devices.
+  - There is no certificate, so the Mac's name is never published in certificate logs (AT D34).
+- **iOS App Transport Security** refuses plain HTTP by default. The app's `Info.plist` allows
+  insecure loads for `ts.net` and its subdomains only (`NSExceptionDomains` → `ts.net` with
+  `NSIncludesSubdomains` and `NSExceptionAllowsInsecureHTTPLoads`), and nothing else. SHE-1139
+  adds it.
+- **HTTPS** on the Mac's tailnet name would publish that name in certificate logs, which reverses
+  AT D34's premise. Only the owner can choose that. This contract does not need it: signed
+  requests and responses ([below](#signed-requests-and-responses)) give the integrity that HTTPS
+  would add against a process on the Mac that holds the port.
+
+### The app key
+
+- **One credential: the app key**, used for every endpoint (part of P1; it amends AT D37's "the
+  native app will carry the same credential" as the viewer). The app never holds the viewer's
+  token.
+- **What it is:** 32 random bytes, written as base64url without padding (43 characters). Example
+  of the shape only, obviously fake: `EXAMPLE-KEY-NOT-REAL-xxxxxxxxxxxxxxxxxxxxx`.
+- **Created on the Mac** by a command that SHE-1138 adds (for example `just phone-key`), run by the
+  owner in their own terminal.
+  - It shows the key once, as text and, where the Mac can draw one, as a QR code in the terminal.
+  - It stores the key in the owner's login keychain, as a generic password: service
+    `sessions-viewer.phone-app`. The listener reads it from there when it starts.
+  - It never writes the key to a file, a log, lcs or a room.
+- **Why the keychain and not a hash:** checking a signature needs the key itself. SHE-1138 allows
+  "a hash or the keychain", and this contract takes the keychain.
+- **On the phone:** the owner enters the key in the app's settings, by pasting it or scanning the
+  QR code. The app keeps it in the iOS keychain (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`),
+  never in `UserDefaults`, a file, a log or a screenshot.
+- **Rotating or revoking it:** run the command again. It replaces the keychain item, and the
+  listener must be restarted to pick up the new key (that restart needs the owner's ask, AT D38).
+  The old key fails at once with 401 `signature_invalid`. If the phone is lost: make a new key,
+  and remove the phone from the tailnet.
+
+### Signed requests and responses
+
+**Decided in this contract (within AT D39's "its own credential"): every request is signed, and
+the listener refuses a replayed one. Every response is signed too.** The app key never crosses the
+network.
+
+Why sign rather than send the key as a bearer token:
+
+- Workers can bind any address and port, and their servers are reachable at the Mac's tailnet
+  address (F2106).
+- While the listener is down (a restart, the Mac booting before Tailscale is up), a worker can
+  take port 41732 and receive the app's next request. Over plain HTTP, a bearer token in that
+  request would be captured.
+- A replay of a captured request is already refused by the address pin: it would come from the
+  Mac or another device, not from the phone. The real gain is that a captured signed request
+  holds no reusable secret.
+- Signing the responses also stops that same squatter from showing the owner made-up items or a
+  made-up CoS reply. A forged "approve this at the Mac" reply would otherwise be an easy trick.
+
+**Request headers** (all required on every request):
+
+| Header | Value |
+|---|---|
+| `X-Phone-Time` | Unix time in whole seconds, from the phone's clock, e.g. `1795713600` |
+| `X-Phone-Nonce` | 16 random bytes, base64url without padding (22 characters), new for every request, retries included |
+| `X-Phone-Signature` | base64url without padding of HMAC-SHA256(app key, request string) |
+
+**The request string** is these five lines, joined by `\n` (no trailing newline):
+
+```text
+<METHOD>
+<the request target: the path and, when there is one, ? and the query, byte for byte as on the request line, e.g. /phone/v1/projects/deck/thread?after=12>
+<X-Phone-Time>
+<X-Phone-Nonce>
+<lowercase hex SHA-256 of the body bytes; of the empty string for a GET>
+```
+
+**The request target** is the exact percent-encoded string on the HTTP request line. The app signs
+the string it sends (with URLSession: build the URL from that string, and do not let it re-encode
+it). The Mac signs the raw ASGI `raw_path`, plus `?` and `query_string` when the query is not
+empty, never Starlette's decoded `request.url.path`. Paths in this contract use only ASCII letters,
+digits, `-`, `_`, `/`, `?`, `=`, so encoding should not differ in practice.
+
+**The listener checks**, after the peer address and `Origin`:
+
+- that all three headers are there and well formed, else 401 `signature_missing`;
+- that `X-Phone-Time` is within 60 seconds of its own clock, else 401 `time_skew`. The body then
+  carries `server_time`, so the app can say that the phone's clock is off;
+- the signature, compared in constant time, else 401 `signature_invalid`;
+- that the nonce has not been seen in the last 120 seconds, else 401 `nonce_reused`. Nonces are
+  kept in memory for 120 seconds, so the cache never grows past what that window holds.
+
+**Response signing:** every response to a request from the phone's address that carried a
+well-formed `X-Phone-Nonce` has `X-Phone-Signature` = base64url of HMAC-SHA256(app key, response
+string). This includes the errors, 401 among them. A 403 (wrong peer, or `Origin`) is never signed:
+otherwise any tailnet device or local worker could collect valid signatures over nonces it chose.
+The response string is:
+
+```text
+response
+<HTTP status code, e.g. 200>
+<the request's X-Phone-Nonce>
+<lowercase hex SHA-256 of the response body bytes>
+```
+
+The app drops any response whose signature is missing or wrong, and shows "the Mac's answer could
+not be checked". It never shows that response's content.
+
+**Known limits:**
+
+- The nonce cache is lost when the listener restarts. A request captured just before a restart
+  could pass the nonce check for 60 seconds after it. It would still have to come from the phone's
+  address, so this is accepted.
+- A squatter on the port can still refuse service: the app gets no answer, or an unsigned one.
+
+### Where replies are read
+
+**On the app listener** (`GET /phone/v1/projects/{project}/thread`), as part of P1. The listener
+is no longer send-only.
+
+- The thread holds the owner's own texts as well as the CoS's replies.
+- On the viewer, anything holding the viewer's token could read them, and today a worker can
+  steal that token (SHE-1100 B1, F2106).
+- On the listener, only the phone's address with the app key reads them.
+
+### Which process runs the listener
+
+**Decided in this contract (as AT P13 proposed, which AT D36 and D39 took up):** a separate
+process, from this repository's backend package. It is not the viewer's backend process.
+
+- **App and command:** its own FastAPI app (for example `session_viewer_backend.phone`), started
+  as `uvicorn … --host <the Mac's tailnet address> --port $VIEWER_PHONE_PORT --no-proxy-headers
+  --no-server-header`.
+- **Who starts it:** `scripts/run_viewer.sh`, beside Vite and the backend, so `just up`, `just down`
+  and `just restart` start and stop it with the viewer.
+  - It starts only when `VIEWER_PHONE_BIND` (the Mac's tailnet address) and `VIEWER_PHONE_PEER`
+    (the phone's) are both set in `.env`.
+  - It refuses to start when `VIEWER_PHONE_BIND` is loopback, the wildcard address, or outside
+    Tailscale's address range.
+  - If it cannot bind (for example, Tailscale is not up yet), the failure goes to the log and the
+    viewer keeps running. `just health` reports the listener's state separately.
+- **Why a separate process:**
+  - The viewer's app (its trusted-host check, its write header, its transcript routes) stays as
+    it is.
+  - Only the phone routes exist on the tailnet port.
+  - A fault in one does not take down the other.
+- **It must run as the owner, outside any hive run:** `hive projects`, `hive room owner`,
+  `hive cos send` and `hive cos thread` refuse every run (`owner_only`,
+  `hive/src/application/cos_phone.rs`). The owner's `just up` meets this; a start from an agent's
+  turn would not work.
+- **It inherits the backend's habits:** subprocesses run with no shell and no stdin, and every
+  request value is one argument element (`deck.py`). Each subprocess has a 10-second timeout, and
+  its stderr goes to the log only.
+
+## Threat model
+
+### Who can reach which port
+
+| Port (on the work Mac) | Who can connect | What guards it |
+|---|---|---|
+| Viewer, Vite on loopback (`VIEWER_PORT`) and backend on loopback (`VIEWER_API_PORT`) | Every local process, sandboxed workers included (F2072, F2093) | Today: only the trusted-host check, which any local client passes. After SHE-1100: the viewer's token. **The app does not use these ports.** |
+| Viewer through `tailscale serve --http=80` on the tailnet name | Every device on the owner's tailnet; local processes through loopback | The same as above |
+| **App listener**, the Mac's tailnet address, port 41732 | Every device on the owner's tailnet (unless the owner adds a Tailscale ACL); every local process through the Mac's own tailnet address (F2106); every app and web page on the phone | The phone's address pin, no `Origin`, the request signature |
+
+### What each credential protects
+
+| Credential | Where it lives | What it protects | Who else can read it |
+|---|---|---|---|
+| **The app key** | The phone's keychain; the Mac's login keychain | Every read and send on the app listener, against anything that can send from the phone's address other than the app (other apps on the phone, web pages there). It also lets the app trust the Mac's answers (response signature). | Unsandboxed processes running as the owner on the Mac: managers and the CoS (AT P13's known limit). Workers' sandbox denies the keychain folder. Whether a worker can read the item through the `security` tool is **not checked**; the security pass must test it. |
+| The viewer's token (SHE-1100) | In hive's owner-private folder (denied to workers) and in the owner's browsers | The viewer's API | Not used by the app under P1 |
+
+### Attacks and their outcome
+
+| Attacker | What it tries | Outcome |
+|---|---|---|
+| A local worker | Connects to the listener on loopback | Connection refused: nothing listens there |
+| A local worker | Connects to the Mac's own tailnet address and port 41732 | 403 `peer_refused`: its peer address is the Mac's, not the phone's |
+| Another tailnet device | Calls any endpoint | 403 `peer_refused` |
+| A web page in Safari on the phone (same address) | POST, or a cross-origin fetch | 403 `origin_refused` |
+| The same page | A plain navigation or `<img>` GET (no `Origin`) | 401 `signature_missing`. It also cannot read a cross-origin response: the listener sends no CORS headers. |
+| Another app on the phone | Calls any endpoint | 401: it has no app key (the iOS keychain is per app) |
+| A worker that took port 41732 while the listener was down | Reads the app's requests; answers with made-up data | It gets no key and cannot replay (address pin, nonce, 60-second window). Its answers fail the app's response check. It can only deny service. |
+| Anyone | Replays a captured request | Refused: wrong address, or `nonce_reused`, or `time_skew` |
+| The app itself, or a bug | Text over 4000 characters, a body over 32 KiB | 422 `text_invalid` / 413 `too_large`; nothing is stored |
+| A manager or the CoS (unsandboxed, the owner's user) | Reads the keychain item, or runs `hive cos send` itself | Not stopped: out of scope, as in AT P13 and AT D37 |
+| A worker | Reads the phone conversation through the viewer (the CoS's transcript) | Open until SHE-1100 (F2093); hence AT D37 item 3 |
+
+The security pass of SHE-1138 runs every row it can, plus the new read endpoints' reach: they
+gather every project's owner room and lcs items, so their only door must be the listener.
+
+## Common rules for every endpoint
+
+- **Base URL:** `http://<the Mac's tailnet name>:<port>`, entered by the owner in the app's
+  settings, e.g. `http://example-mac.tailnet.ts.net:41732`.
+- **Every request** carries the three `X-Phone-*` headers. A POST also carries
+  `Content-Type: application/json` (else 415 `not_json`).
+- **Every response** is `application/json; charset=utf-8`, with `Cache-Control: no-store`, and
+  with `X-Phone-Signature` on every response except a 403.
+- **Times** are RFC 3339 UTC to the second: `2026-11-26T17:20:05Z`. Sources that give minutes
+  (`hive room --json`, `deck list --json`) are normalized, with `:00` seconds.
+- **Text:** every string is plain text written by agents or by the owner. The app shows it as
+  plain text: no Markdown, HTML or link detection, and no tappable URLs in v1.
+- **Errors** have one shape: `{"error": "<code>", "detail": "<one sentence a person can act on>"}`.
+  - `detail` never holds a key, an address, a path or message text.
+  - For `time_skew`, the body also has `"server_time"`.
+
+| Status | `error` | When |
+|---|---|---|
+| 400 | `bad_request` | A query value is malformed (e.g. `after=abc`) |
+| 401 | `signature_missing`, `signature_invalid`, `time_skew`, `nonce_reused` | See [Signed requests](#signed-requests-and-responses) |
+| 403 | `peer_refused`, `origin_refused` | See [The app listener](#the-app-listener) |
+| 404 | `not_found`, `unknown_project` | Any other path; a project `hive projects` does not list |
+| 409 | `no_cos` | A send to a project with no recorded CoS |
+| 413 | `too_large` | A body over 32 KiB |
+| 415 | `not_json` | A POST without `Content-Type: application/json` |
+| 422 | `text_invalid` | Text blank after trimming, over 4000 characters or 16 KiB, not a string, or extra fields |
+| 429 | `rate_limited` | Over a limit below; a `Retry-After` header gives the seconds to wait |
+| 502 | `source_failed` | `hive`, `deck`, `claude` or `lcs` failed, timed out (10 s), or printed an unexpected shape, for a part the endpoint cannot do without |
+| 503 | `not_configured` | The app key is missing from the Mac's keychain |
+
+- **Rate limits** (per listener, since there is one client), counted only on requests that pass
+  the address and signature checks:
+  - 60 requests a minute in all;
+  - 10 sends a minute.
+
+  Before those checks, refusals cost nothing to compute, and they are logged at most once a
+  minute per peer address.
+- **Logging:** the listener logs time, method, path, status and duration. It logs the peer address
+  only for 403. It never logs headers, bodies or text.
+- **Versioning:** the path carries the major version (`/phone/v1/`). New fields may appear in v1
+  responses, and the app ignores fields it does not know. A removed or changed field means
+  `/phone/v2/`.
+
+## GET /phone/v1/overview
+
+One call fills both the overview and the owner's list, so one refresh costs one fan-out on the
+Mac.
+
+**Request:** no query, no body.
+
+```http
+GET /phone/v1/overview HTTP/1.1
+Host: example-mac.tailnet.ts.net:41732
+X-Phone-Time: 1795713600
+X-Phone-Nonce: 3hT0yQe9W1aZk7LmNc2v_A
+X-Phone-Signature: 0b7cQ8m3...
+```
+
+**Response 200:**
+
+```json
+{
+  "at": "2026-11-26T17:20:05Z",
+  "needs": [
+    {
+      "id": "session:5f0c2a9e-1d3b-4c7a-9e21-6b8f00c4d2aa:2026-11-26T17:12:00Z",
+      "kind": "permission",
+      "basis": "session",
+      "project": null,
+      "title": "Billing cleanup waits on a permission prompt",
+      "detail": "Answer it at the Mac.",
+      "since": "2026-11-26T17:12:00Z",
+      "ref": "session 5f0c2a9e"
+    },
+    {
+      "id": "lcs:SHE-2041:Q2",
+      "kind": "question",
+      "basis": "lcs",
+      "project": "harbor",
+      "title": "Keep the old PDF library, or switch?",
+      "detail": "Needed by SHE-2044.",
+      "since": null,
+      "ref": "SHE-2041 Q2"
+    },
+    {
+      "id": "lcs:ZZ:P7",
+      "kind": "decision",
+      "basis": "lcs",
+      "project": null,
+      "title": "One retry policy for every exporter",
+      "detail": "",
+      "since": null,
+      "ref": "ZZ P7"
+    },
+    {
+      "id": "room:lantern:6911",
+      "kind": "blocker",
+      "basis": "marked",
+      "project": "lantern",
+      "title": "Release 2.4 waits on your push: tests are green.",
+      "detail": "Run 1261 asks to push release 2.4 to the public repository. 6 commits, changelog drafted.",
+      "since": "2026-11-26T12:05:00Z",
+      "ref": "room #6911, run 1261"
+    }
+  ],
+  "projects": [
+    {
+      "project": "lantern",
+      "messageable": true,
+      "needs": 1,
+      "report": {
+        "id": 6911,
+        "run": 1261,
+        "at": "2026-11-26T12:05:00Z",
+        "line": "Release 2.4 waits on your push: tests are green."
+      },
+      "running": [
+        {
+          "run": 1263,
+          "role": "tester",
+          "issue": "SHE-2050",
+          "title": "Release 2.4 smoke tests",
+          "since": "2026-11-26T17:02:41Z",
+          "state": "in_flight"
+        }
+      ]
+    },
+    {
+      "project": "meadow",
+      "messageable": false,
+      "needs": 0,
+      "report": null,
+      "running": []
+    }
+  ],
+  "warnings": []
+}
+```
+
+**Fields.**
+
+- **`at`:** when the Mac built this answer.
+- **`needs[]`:** everything waiting on the owner, ordered by kind (`permission`, `blocker`,
+  `decision`, `question`), then oldest `since` first (`null` last).
+  - **`id`:** stable across refreshes for as long as the item is the same one. "Not now" keys on
+    it. It is at most 200 characters, and its shape is one of:
+    - `lcs:<owner>:<item>`;
+    - `room:<project>:<message id>`;
+    - `session:<session id>:<the transcript's last write>`. A new prompt in the same session gets a
+      new id.
+  - **`kind`:** `decision` (an lcs proposal, or a post marked as a decision), `question`,
+    `blocker`, or `permission` (a session waiting on a prompt). These are SHE-1127 D1 item 1's
+    kinds, and nothing else appears here. News is never an item.
+  - **`basis`:** how the Mac knows it needs the owner.
+    - `lcs`: an open lcs item whose decider is the owner;
+    - `session`: Claude Code reports the session as `waiting`;
+    - `marked`: a manager marked its owner-room post (Q1 option A);
+    - `model`: a model classified the post (Q1 option B or C).
+
+    The app may show `model` items with a "guessed" mark. Which values appear depends on Q1, but
+    the shape does not.
+  - **`project`:** a project name, or `null` when the item matches no project
+    ([lcs items to projects](#lcs-items-to-hive-projects)). The app groups the null ones under
+    "Other".
+  - **`title`:** at most 300 characters, one line.
+  - **`detail`:** at most 1000 characters, possibly empty, possibly with line breaks.
+  - **`since`:** when it started waiting, or `null` when the source gives no time (lcs items in
+    v1). Items with `null` come after the timed ones of their kind.
+  - **`ref`:** a short handle the owner can quote to the CoS ("about SHE-2041 Q2"). The app shows
+    it as text.
+- **`projects[]`:** every project `hive projects` lists. Projects with `needs > 0` come first,
+  then by the newest of `report.at` and `running[].since`, latest first.
+  - **`messageable`:** the project has a recorded CoS ([sources](#where-each-part-of-the-overview-comes-from)).
+    Only these get a "write to the CoS" action. A send to the others is refused with 409.
+  - **`needs`:** how many of `needs[]` have this project.
+  - **`report`:** the newest owner-room message from a run, not counting hive's own lines (text
+    starting `hive: `), or `null`. Since migration 0026 (F2092's fix, SHE-1101), the database
+    refuses a worker's post to an owner room, so such a message is a manager's once 0026 is
+    installed.
+    `line` is the first non-empty line of that message, cut to 300 characters.
+  - **`running[]`:** the project's hive runs whose turn is running now. At most 20; the rest are
+    left out (rare).
+    - `role`: the run's role (`manager`, `developer`, …).
+    - `issue`, `title`: may be `null` or empty.
+    - `since`: when the turn started.
+    - `state`: deck's `call_state` (`in_flight`, `no_result_since`, `between_calls`,
+      `no_call_read`, `not_read`), or `null` when its transcript is not found yet.
+- **`warnings[]`:** one sentence per source that failed while the rest still answered, e.g.
+  `"lcs did not answer in 10 s: lcs items are missing from this list."`. The app shows it above the
+  list. A missing source never removes the project list. Only a failing `hive projects` is a 502.
+
+**Limits:**
+
+- The Mac builds the answer at most once every 15 seconds. A call within 15 seconds of the last
+  build gets the same JSON again, with the same `at`.
+- The build runs its sources in parallel, each with a 10-second timeout, so a call answers within
+  about 12 seconds at worst.
+- The app refreshes when a screen opens and on pull-to-refresh. It polls no more than once every
+  60 seconds while in the foreground, and never in the background (push is SHE-1141).
+
+## GET /phone/v1/projects/{project}/thread
+
+The project's phone conversation, as `hive cos thread <project> --json` gives it. Reading it marks
+nothing read. The CoS's own `hive cos inbox` is what marks.
+
+**Request:**
+
+- **`project`:** a name `hive projects` lists, else 404 `unknown_project`. It is checked against
+  that list before it reaches any command.
+- **`after`** (optional): a message id, digits only, 1 to 18 digits. Only messages numbered above
+  it are returned.
+
+```http
+GET /phone/v1/projects/deck/thread?after=12 HTTP/1.1
+```
+
+**Response 200:**
+
+```json
+{
+  "project": "deck",
+  "messages": [
+    {"id": 13, "at": "2026-11-26T15:31:07Z", "from": "owner", "answers": null, "text": "Where is the contract at?"},
+    {"id": 14, "at": "2026-11-26T15:33:40Z", "from": "cos", "answers": 13, "text": "The draft is written. The security review starts next."}
+  ],
+  "truncated": false
+}
+```
+
+- **`messages`:** oldest first, each exactly as `hive cos thread --json` prints it.
+  - `id`: numbered across all projects, so ids within one thread have gaps.
+  - `from`: `owner` or `cos`.
+  - `answers`: the owner's message id that a reply answers, else `null`.
+  - `text`: 1 to 4000 characters.
+- **`truncated`:** without `after`, at most the newest 200 messages are returned, and `truncated`
+  says whether older ones exist. With `after`, at most 200 messages above it are returned, and
+  `truncated: true` means: call again with the last id. Older history beyond 200 is not reachable
+  in v1.
+- An empty `messages` is a normal answer.
+
+**Errors:** 400 `bad_request` (a bad `after`), 404 `unknown_project`, 502 `source_failed`, plus the
+common ones. Asking for a project without a CoS is allowed: its thread may hold older messages.
+
+**Limits:** the common rate limits. The app polls an open conversation at most every 10 seconds,
+with `after` set to the last id it has.
+
+## POST /phone/v1/projects/{project}/messages
+
+Stores the owner's message for the project's CoS with `hive cos send <project>`, the text on
+stdin. The text is never typed into a pane (AT D36). The daemon then gives the CoS its usual
+notice with no text in it.
+
+**Request:**
+
+```http
+POST /phone/v1/projects/deck/messages HTTP/1.1
+Content-Type: application/json
+X-Phone-Time: 1795713660
+X-Phone-Nonce: Rk2pW8xYc0Qm4Vb6Ns1t_g
+X-Phone-Signature: Hq9Lr2...
+
+{"text": "Pause the contract until I answer Q1."}
+```
+
+- **The body** is a JSON object with exactly one field, `text`, and at most 32 KiB.
+- **`text`** is a string, 1 to 4000 characters once trimmed (hive's `PhoneText`), and at most
+  16 KiB in UTF-8 once trimmed (hive's stdin cap). The listener checks both before calling hive,
+  so a text that is short enough but over 16 KiB (many 4-byte characters) is 422 `text_invalid`,
+  not a 502. It passes the trimmed text on stdin.
+
+**Response 201:**
+
+```json
+{"id": 15, "project": "deck"}
+```
+
+- `id` is the stored message's id, as it appears in the thread. The app then reads the thread
+  with `after` set to the last id it had, to show the stored message with its time.
+- The 201 is the acknowledgement that the Mac stored the message (SHE-1127 D1 item 6). The app
+  shows "received" on it. Whether the CoS has read it yet is not exposed in v1.
+
+**Errors:**
+
+- 404 `unknown_project`.
+- 409 `no_cos`: the project has no recorded CoS. `hive cos send` would store the message all the
+  same, so the listener refuses before calling it.
+- 413 `too_large`; 415 `not_json`.
+- 422 `text_invalid`: blank, over 4000 characters, not a string, or other fields present.
+- 429 `rate_limited`: over 10 sends a minute.
+- 502 `source_failed`: `hive cos send` failed. Nothing was stored, or the listener cannot tell.
+
+**Retries:** the listener does not deduplicate.
+
+- On a timeout or a 502, the app first reads the thread (`after` set to its last id) and looks
+  for its text from the owner.
+- It offers "send again" only when the text is not there.
+- A retry is a new request, with a new nonce.
+
+## Where each part of the overview comes from
+
+All commands run as the owner (see [Which process runs the listener](#which-process-runs-the-listener)).
+
+| Part | Source |
+|---|---|
+| The project list | `hive projects` |
+| `report` | `hive room owner --project <p> --peek --json` (moves no read mark, so the CoS's wake still fires). Take the newest message whose `from` is `run <n>` and whose text does not start with `hive: `. |
+| `running[]` | `deck now --json`: the `mid_turn` entries whose `run.project` is the project. `title` comes from the matching `sessions[]` entry, else the run's issue. |
+| `messageable` | The list of projects with a recorded CoS (from `hive cos start`). **SHE-1138 adds it to hive**, with a JSON form, for example `hive cos list --json` → `[{"project": "deck"}]`. Session ids are not needed and not returned. |
+| `needs[]`, basis `lcs` | `lcs design list --decider me --open`, every page (follow `--cursor`). Proposals become `decision` and questions `question`. `since` is `null`: the list gives no time, and one `lcs design get` per item would cost a call each. |
+| `needs[]`, basis `session` | `claude agents --json`, joined with `deck now --minutes 1440 --json` and `deck list --json` ([open point 2](#sessions-waiting-on-a-permission-prompt-open-point-2-settled)). This `deck now` call is a second one: `running[]` keeps deck's default 15-minute window, because the window also sets `call_state`'s `no_result_since`. |
+| `needs[]`, basis `marked` or `model` | Owner-room posts, according to Q1's answer ([Q1](#she-1137-q1-where-what-needs-the-owner-comes-from-the-owner-decides)) |
+
+### lcs items to hive projects
+
+lcs items belong to an issue (`SHE-1137 Q1`) or to a project key (`AT D57`). Hive projects are
+names (`deck`). The Mac matches them this way:
+
+1. **An item on an issue:** take the newest session in `deck list --since 30d --json` whose `issue`
+   is that issue and that has a `run.project`. That project is the item's.
+2. **Otherwise,** the same lookup for the issue's direct sub-issues (`lcs issue get <issue>` lists
+   them). A question on a parent issue then goes to the project working on its sub-issues.
+3. **Otherwise** (no hive run ever worked on it, or a project-level item such as `AT P6`),
+   `project` is `null` and the app shows it under "Other".
+
+This uses only data that exists today. It is correct whenever a hive team worked on the issue,
+which is how the CoS files work for teams. It can be wrong when two projects worked on the same
+issue: the newest run wins.
+
+## Sessions waiting on a permission prompt (open point 2, settled)
+
+**The problem:** `deck now` lists only sessions whose transcript changed within `--minutes`, at
+most 1440. A session waiting on a permission prompt writes nothing, so it drops out of that list.
+
+**The answer:** the listener does not take these sessions from `deck now`'s window at all. It
+takes them from Claude Code's own live check.
+
+- `claude agents --json` lists every running Claude Code session with a `status`: `busy`,
+  `shell`, `idle` or `waiting`. `waiting` means waiting on an action such as a permission prompt
+  (F2056).
+  - It lists a session for as long as its process runs, whatever its transcript's age.
+  - It is the same signal the Signal relay uses (`scripts/relay.py`, its `Notices.sessions`) and
+    the daemon's CoS wake uses (`session_state` in `hive/src/application/cos_wake.rs`).
+- At each overview build, the listener runs `claude agents --json`, without `CLAUDE_CONFIG_DIR`
+  in its environment, as the relay and the daemon do. Each session listed `waiting` becomes one
+  item:
+  - `kind: "permission"`, `basis: "session"`;
+  - `since`: the transcript's last write before the session went quiet, to the minute (seconds
+    set to `:00`). It comes from `sessions[].last_change` of `deck now --minutes 1440 --json`,
+    which reads the files' own times, so a session started minutes ago is there too. When the
+    session is not in it (quiet for more than 24 hours), `since` is its `last_activity` in
+    `deck list --json`. Both are cut to the minute, so the id stays the same when the source
+    changes;
+  - `id`: `session:<session id>:<since>`;
+  - `title`: `<title> waits on a permission prompt`, with the title from the same source, else the
+    session's first 8 characters;
+  - `project`: the `run.project` from the same source, if it is a hive run, else `null`.
+  - **When neither source has the session**, `since` is `null` and the id is
+    `session:<session id>:unknown`. Once a source has it, the id changes one time, so a "Not now"
+    on it is lost then.
+- **The item leaves the list** as soon as the session is no longer listed `waiting` (answered,
+  stopped, or the process ended).
+- **The command:** `VIEWER_CLAUDE` names it. The justfile's default is the owner's usual Claude
+  CLI, as `VIEWER_DECK` does for deck. It runs with the usual 10-second timeout. When the check
+  fails, `warnings[]` says that waiting sessions may be missing.
+
+This needs no hive change. A `deck now` change (listing `waiting` sessions outside its window) was
+the alternative. It would do the same with more code, in Rust, and widen SHE-1138's hive work.
+
+**What is not covered in v1:**
+
+- Codex, omp and agy sessions. Their harnesses give no "waiting on a prompt" state: Codex has no
+  live check, and agy's index states have no prompt state.
+- Hive runs never wait on a prompt. Workers run headless with `--permission-mode dontAsk
+  --permission-prompts none`, and background managers with `bypassPermissions`
+  (`hive/src/domain/options.rs`). So deck's `no_result_since` for a run means a slow or killed
+  call, not a prompt, and it is never shown as an item.
+- A manager or CoS in the owner's terminal is a Claude Code session like any other, so it is
+  covered.
+
+## SHE-1137 Q1: where "what needs the owner" comes from (the owner decides)
+
+**The question:** what puts an owner-room post on the owner's list?
+
+- Today the Signal relay's model decides, reading free text (`scripts/relay_instructions.md`, "How
+  you write" and "Up"). Owner rooms carry no field for a message's kind.
+- lcs items and sessions waiting on a prompt are structured, and every option below takes them as
+  they are. Q1 is only about owner-room posts.
+
+**The contract's shape is the same for every option:** only `basis` changes. So SHE-1139's data
+layer does not wait for Q1; only SHE-1138's source does. Until Q1 is decided, the Mac serves the
+`lcs` and `session` items alone.
+
+### A. Structured sources only
+
+- **What it needs built:**
+  - A hive change: a kind on a manager's post, for example `hive post owner --needs
+    question|decision|blocker "<text>"`. It is stored in a new column (one migration), and
+    `hive room --json` shows it as `"needs": "question"` or `null`.
+  - One paragraph in hive's manager role, saying when to mark.
+  - On the Mac: a marked post is an item while it is that run's newest post in the owner room and
+    no owner-side message (from the owner or the CoS) follows it in that room. Once the manager
+    posts again, or the CoS answers, it leaves the list. This is the rule the daemon's CoS wake
+    already follows for "waits on you".
+- **Cost per refresh:** no model call and no money. One `hive room … --peek --json` per project,
+  all in parallel within the 15-second build cache.
+- **Failure mode:**
+  - A question a manager forgets to mark never reaches the list. It is silent.
+  - It still shows as that project's `report.line` on the overview, and the CoS still gets its
+    usual wake.
+  - Over-marking adds noise, which the owner sees and can correct with the manager.
+
+### B. A model on the Mac
+
+- **What it needs built:**
+  - A classifier in the listener. It sends each new owner-room post, with no tools, to a small
+    model, the way hive's title job does (`claude -p`, no tools, an empty folder, the agents'
+    account). It gets back one label: `decision`, `question`, `blocker` or `news`.
+  - A cache of labels by message id, kept in a file outside the repository.
+  - The same "newest post of the run, no owner-side answer after it" rule as A.
+- **Cost per refresh:**
+  - Naively, one model call per refresh: every poll, about one a minute while the app is open.
+  - With the cache, no call when no new post has arrived, and one batched call for the posts that
+    arrived since the last build. That is a few calls an hour, at small-model prices.
+  - Each call adds 2 to 10 seconds to the build that makes it.
+- **Failure mode:**
+  - It misjudges both ways. A question can be labeled news, and so be silently missed, as in A.
+  - Its input is agent-written text, so a manager's post can steer the label, though only within
+    the four labels.
+  - When the model or its account is unavailable (a usage limit, the balancer's pause), unlabeled
+    posts are left out, and `warnings[]` says so.
+  - Owner-room text goes to the model provider, as it does with the relay today.
+
+### C. Both
+
+- **What it needs built:** all of A, and B's classifier, which runs only on unmarked posts.
+- **Cost per refresh:** as A for marked posts. Model calls are as B with its cache, but only for
+  unmarked posts: fewer as managers learn to mark.
+- **Failure mode:**
+  - Marked posts are deterministic. Unmarked ones carry B's misjudgments.
+  - This option has the most code and the most moving parts: two paths to test, and one model
+    dependency on the overview.
+
+### Recommendation: A
+
+- **What weighed most:** A is deterministic and testable, and costs nothing per refresh. A
+  missed item is the manager's missing mark, which can be seen and fixed.
+- B's misses are just as silent, harder to explain, and can be steered by the text itself.
+- In v1, A's silent miss is softened twice:
+  - The overview shows every project's latest report line, so an unmarked question is visible,
+    only not flagged.
+  - The Signal relay stays until the app replaces it (SHE-890 D7), still classifying with its
+    model.
+- C can be added later with no change to this contract, only a new `basis` value already listed,
+  if marking proves unreliable in practice.
+
+## "Not now" (on the phone only)
+
+This is the CoS's choice for v1, made under AT D17 (`ownerless`). There is no write endpoint.
+
+- "Not now" on an item stores its `id` on the phone with a time to come back. The default is 3
+  hours from now (AT D52). The length is a setting in the app (AT D50).
+- While hidden, the item is left out of the list and out of the project's count shown to the
+  owner.
+- When the time passes, it shows again, if it is still in `needs[]`.
+- An id no longer in `needs[]` is dropped from the phone's store at the next refresh.
+- A waiting session's next prompt has a new id, so "Not now" on one prompt never hides the next.
+- Nothing about "Not now" reaches the Mac. The CoS does not know an item was put off.
+
+## Choices: proposed for the owner, and settled here
+
+**Proposed, for the owner** (architectural, or departing from an AT decision under AT D40). The
+work CoS brings these to the owner. Until then, this contract describes them as if accepted, so
+that both sides can build.
+
+- **P1. One app listener serves every app endpoint (reads, the thread, sends), with the app key
+  as the app's only credential.** It amends AT D37 item 2 ("the native app will carry the same
+  credential" as the viewer), and the "send-only" wording of AT D36 item 1 and AT D39. The
+  listener stays the only sender, accepts only the app, and keeps every D36 and D39 check. It does
+  not lift AT D37 item 3. If it is rejected, see the fallback under [The app listener](#the-app-listener).
+- **P2. Replies are read on the app listener, not on the viewer.** This is a consequence of P1,
+  listed apart because SHE-1137 asks for it apart. It amends the same decisions as P1.
+
+**Settled here** (within the decisions already made; the security review may still change them):
+
+- **Replay:** signed requests (HMAC-SHA256, a 60-second window, a 120-second nonce cache), and
+  signed responses. This is within AT D39's "its own credential".
+- **The app key** is stored in the Mac's login keychain, not as a hash, because signatures need
+  the key (within SHE-1138's "hash or keychain").
+- **The listener's process:** a separate uvicorn process from this repository, started by
+  `run_viewer.sh` (AT P13's proposal, taken up by AT D36 and D39).
+- **Plain HTTP over the tailnet**, with an ATS exception for `ts.net` only (AT D34). HTTPS stays
+  the owner's choice and is not needed here.
+- **Permission prompts** come from `claude agents --json` (open point 2).
+- **lcs items are matched to projects** through hive runs' issues ([lcs items to projects](#lcs-items-to-hive-projects)).
+- **"Not now"** is phone-only (the CoS's v1 choice under AT D17).
+
+**The owner's question:** SHE-1137 Q1, recommended A.
+
+## Notes for SHE-1138 (Mac side)
+
+- **Hive changes:**
+  - Required: the list of projects with a recorded CoS, with JSON.
+  - Under Q1 A or C: also a kind on `hive post owner`.
+  - None for permission prompts.
+- **`hive cos send` prints a line, not JSON:** `phone message #15 stored for deck's CoS`. The
+  listener takes the id from it with an anchored pattern (`^phone message #([0-9]+) stored for `).
+  A line that does not match is a 502. Adding `--json` to `hive cos send` is optional, and not
+  needed by this contract.
+- **`lcs design list` has no JSON output.** The listener parses its lines
+  (`<owner> <item> [open] <title> (needed by <issue>)`) and follows `more: --cursor …`. A line it
+  cannot parse is skipped and counted in `warnings[]`.
+- **`hive room --json`** gives `time` to the minute, in `YYYY-MM-DD HH:MM` (UTC). Normalize it to
+  RFC 3339.
+- **The build cache** (15 seconds) and the rate limits are in memory. A restart clears them.
+- **The trusted-host check:** the listener's own app does not use the viewer's trusted-host list.
+  The address pin replaces it.
+- **Tests:**
+  - the peer, `Origin` and signature checks in that order;
+  - a stale time and a reused nonce;
+  - response signatures;
+  - 413, 415 and 422 bodies;
+  - each source failing alone (a warning, not a 502);
+  - `unknown_project` reaching no command.
+- **`README.md`'s "HTTP API"** gains the listener's routes once they are built. Until then, it
+  links here as the planned contract.
+
+## Notes for SHE-1139 (the app)
+
+- **Settings:** the host (e.g. `example-mac.tailnet.ts.net`), the port (default 41732) and the
+  app key. Only the key is secret, and it lives in the keychain.
+- **IPv4:** the listener binds only the Mac's IPv4 tailnet address, and a connection to the
+  name's IPv6 address is refused. URLSession's address racing (Happy Eyeballs) should then use
+  the IPv4 address (not checked). SHE-1139 checks it in the simulator against a stand-in, and the
+  end-to-end test (SHE-1140) on the phone.
+- **Signing:** with CryptoKit (`HMAC<SHA256>`, `SHA256`). The app checks every response's
+  signature before it decodes the body.
+- **Fixtures:** until SHE-1138 is live, use this file's example responses as fixtures.
+- **AT D53:**
+  - A project with `needs == 0` is one line, built on the phone from its fields. For example:
+    `meadow: 2 runs working, nothing for you`, or `meadow: nothing running, nothing for you`.
+  - A project with `needs > 0` gets a card, with its report line and its items.
+- **Messaging:** the "write to the CoS" action appears only where `messageable` is true.
+- **Errors:**
+  - `time_skew`: tell the owner the phone's clock is off.
+  - `peer_refused`: tell the owner this device is not the one the Mac expects.
+  - `signature_invalid`: tell the owner to check the app key.
+- **Plain text everywhere:** no links, Markdown or HTML from any field.

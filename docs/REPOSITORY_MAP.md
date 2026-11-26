@@ -53,7 +53,7 @@ Markdown documents (read-only) ──────┘              vite preview s
 ├── backend/                  FastAPI app, CLI, tests   (see "Backend")
 ├── frontend/                 React SPA                 (see "Frontend")
 ├── scripts/                  run_viewer.sh (runs both servers), session_title.py, count_session_messages.py
-├── docs/                     This map
+├── docs/                     This map; phone-api.md, the iPhone app's planned API contract (SHE-1137)
 ├── metadata/                 Writable: session_metadata.json (titles, hidden)   (contents gitignored)
 ├── bookmarks/                Writable: bookmark backups                          (gitignored)
 ├── archives/                 Writable: archive JSONL exports                     (gitignored)
