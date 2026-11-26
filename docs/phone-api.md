@@ -1,9 +1,18 @@
 # The iPhone app's API on the work Mac (SHE-1137)
 
-Version: **v0.1** (draft, before the security review)
+Version: **v0.2** (draft, before the security review)
 
 ## Changelog
 
+- **v0.2** (2026-11-26): the owner's list follows the owner's direction and SHE-1127 D2. It
+  holds CoS tells (`hive cos tell`), lcs items whose decider is the owner, and sessions waiting
+  on a permission prompt. Owner-room posts are never items; they are news (the report line).
+  In `needs[]`, `kind` is now `cos`, `decision`, `question` or `permission`; `blocker` and the
+  `basis` field are gone, and so are the `room:` ids. The thread section names CoS tells. Q1's
+  recommendation is this structured option; options A to C stay only as rejected alternatives.
+  The contract now depends on SHE-1127 D2 being built. lcs items are read through lcs's GraphQL
+  API (`designItems`), not by parsing the CLI's text (F2131, LCS D25), so their `since` is now
+  the item's `createdAt` instead of `null`.
 - **v0.1** (2026-11-26): the first draft. It has three endpoints, the app listener and its
   signed requests. It settles open point 2 (sessions waiting on a permission prompt) and details
   the options for SHE-1137 Q1. Two choices are marked "proposed, for the owner".
@@ -17,7 +26,8 @@ screens:
 
 - **Overview:** where each hive project stands, with what waits on the owner first.
 - **The owner's list:** what needs the owner.
-- **Conversation:** send a message to a project's CoS, and read the replies.
+- **Conversation:** send a message to a project's CoS, and read the replies and what the CoS
+  tells the owner.
 
 Nothing here is built yet. The viewer's live HTTP API is the list in the README ("HTTP API").
 
@@ -31,6 +41,14 @@ added.
 - **The app listener:** the HTTP process that this contract adds on the work Mac (see Access).
 - **The app key:** the app's credential (see The app key).
 - **Item:** one entry in the owner's list.
+- **CoS tell:** a message from a project's CoS to the owner that answers nothing, stored with
+  `hive cos tell <project>` in the same phone conversation (SHE-1127 D2). It is how a CoS brings
+  something to the owner.
+
+**Depends on SHE-1127 D2.** `hive cos tell`, and the sender column it adds to the phone
+conversation, are built by the daemon team and are not in hive yet. Until they are installed, the
+owner's list has no `cos` items and the thread has no tells. Nothing else in this contract waits
+for them.
 
 ## Contents
 
@@ -57,10 +75,10 @@ added.
 | Overview: the projects, each with its manager's latest report line and what is running | [GET /phone/v1/overview](#get-phonev1overview), `projects[]`; [sources](#where-each-part-of-the-overview-comes-from) |
 | Overview: what waits on the owner, listed first | `needs[]` in the same response |
 | Overview: a project with nothing for the owner takes one line (AT D53) | `projects[].needs == 0`; [Notes for SHE-1139](#notes-for-she-1139-the-app) |
-| The owner's list: a decision or question for the owner, a blocker, a session waiting on a prompt; news kept apart (SHE-1127 D1) | `needs[]` and its `kind`; [Q1](#she-1137-q1-where-what-needs-the-owner-comes-from-the-owner-decides); [open point 2](#sessions-waiting-on-a-permission-prompt-open-point-2-settled) |
+| The owner's list: what needs the owner; news kept apart (SHE-1127 D1, as amended by D2) | `needs[]` and its `kind`; [Q1](#she-1137-q1-where-what-needs-the-owner-comes-from-the-owner-decides); [CoS tells](#cos-tells-on-the-owners-list); [open point 2](#sessions-waiting-on-a-permission-prompt-open-point-2-settled) |
 | "Not now" only on the phone, 3 hours by default (AT D50, D52), no write endpoint | ["Not now"](#not-now-on-the-phone-only) |
 | Conversation: send to a project's CoS with `hive cos send`, never typed into a pane (AT D36) | [POST …/messages](#post-phonev1projectsprojectmessages) |
-| Conversation: read the thread as `hive cos thread` gives it | [GET …/thread](#get-phonev1projectsprojectthread) |
+| Conversation: read the thread as `hive cos thread` gives it (replies and CoS tells) | [GET …/thread](#get-phonev1projectsprojectthread) |
 | Conversation: which projects can be messaged | `projects[].messageable`; [sources](#where-each-part-of-the-overview-comes-from) |
 | Access: the listener binds the tailnet address, and accepts only the app's IP, its credential and no `Origin` (AT D36, D39) | [The app listener](#the-app-listener) |
 | Access: how reads are reached (plain HTTP, ATS exception for `ts.net`, HTTPS left to the owner) | [Transport](#transport) |
@@ -380,7 +398,6 @@ X-Phone-Signature: 0b7cQ8m3...
     {
       "id": "session:5f0c2a9e-1d3b-4c7a-9e21-6b8f00c4d2aa:2026-11-26T17:12:00Z",
       "kind": "permission",
-      "basis": "session",
       "project": null,
       "title": "Billing cleanup waits on a permission prompt",
       "detail": "Answer it at the Mac.",
@@ -388,34 +405,31 @@ X-Phone-Signature: 0b7cQ8m3...
       "ref": "session 5f0c2a9e"
     },
     {
+      "id": "cos:lantern:6911",
+      "kind": "cos",
+      "project": "lantern",
+      "title": "Release 2.4 is ready. Only you can push it to the public repository.",
+      "detail": "Release 2.4 is ready. Only you can push it to the public repository. Tests are green and the changelog is drafted. Answer here with go, or wait.",
+      "since": "2026-11-26T12:05:00Z",
+      "ref": "lantern CoS #6911"
+    },
+    {
       "id": "lcs:SHE-2041:Q2",
       "kind": "question",
-      "basis": "lcs",
       "project": "harbor",
       "title": "Keep the old PDF library, or switch?",
       "detail": "Needed by SHE-2044.",
-      "since": null,
+      "since": "2026-11-26T09:41:12Z",
       "ref": "SHE-2041 Q2"
     },
     {
       "id": "lcs:ZZ:P7",
       "kind": "decision",
-      "basis": "lcs",
       "project": null,
       "title": "One retry policy for every exporter",
       "detail": "",
-      "since": null,
+      "since": "2026-11-25T16:02:47Z",
       "ref": "ZZ P7"
-    },
-    {
-      "id": "room:lantern:6911",
-      "kind": "blocker",
-      "basis": "marked",
-      "project": "lantern",
-      "title": "Release 2.4 waits on your push: tests are green.",
-      "detail": "Run 1261 asks to push release 2.4 to the public repository. 6 commits, changelog drafted.",
-      "since": "2026-11-26T12:05:00Z",
-      "ref": "room #6911, run 1261"
     }
   ],
   "projects": [
@@ -424,10 +438,10 @@ X-Phone-Signature: 0b7cQ8m3...
       "messageable": true,
       "needs": 1,
       "report": {
-        "id": 6911,
+        "id": 6904,
         "run": 1261,
-        "at": "2026-11-26T12:05:00Z",
-        "line": "Release 2.4 waits on your push: tests are green."
+        "at": "2026-11-26T11:58:00Z",
+        "line": "Release 2.4 is ready: 6 commits, tests green, changelog drafted."
       },
       "running": [
         {
@@ -455,32 +469,31 @@ X-Phone-Signature: 0b7cQ8m3...
 **Fields.**
 
 - **`at`:** when the Mac built this answer.
-- **`needs[]`:** everything waiting on the owner, ordered by kind (`permission`, `blocker`,
-  `decision`, `question`), then oldest `since` first (`null` last).
+- **`needs[]`:** everything waiting on the owner, ordered by kind (`permission`, `cos`,
+  `question`, `decision`), then oldest `since` first (`null` last).
   - **`id`:** stable across refreshes for as long as the item is the same one. "Not now" keys on
     it. It is at most 200 characters, and its shape is one of:
+    - `cos:<project>:<message id>`;
     - `lcs:<owner>:<item>`;
-    - `room:<project>:<message id>`;
     - `session:<session id>:<the transcript's last write>`. A new prompt in the same session gets a
       new id.
-  - **`kind`:** `decision` (an lcs proposal, or a post marked as a decision), `question`,
-    `blocker`, or `permission` (a session waiting on a prompt). These are SHE-1127 D1 item 1's
-    kinds, and nothing else appears here. News is never an item.
-  - **`basis`:** how the Mac knows it needs the owner.
-    - `lcs`: an open lcs item whose decider is the owner;
-    - `session`: Claude Code reports the session as `waiting`;
-    - `marked`: a manager marked its owner-room post (Q1 option A);
-    - `model`: a model classified the post (Q1 option B or C).
+  - **`kind`:** one of the three sources, and nothing else:
+    - `cos`: a CoS tell not yet answered ([CoS tells](#cos-tells-on-the-owners-list));
+    - `decision` or `question`: an open lcs proposal or question whose decider is the owner;
+    - `permission`: a Claude Code session waiting on a permission prompt.
 
-    The app may show `model` items with a "guessed" mark. Which values appear depends on Q1, but
-    the shape does not.
+    An owner-room post is never an item, whatever it says: an owner room is the managers'
+    channel to their CoS (SHE-1127 D2). News is never an item. The app shows an unknown `kind` as
+    a plain item, so a later source can be added in v1.
   - **`project`:** a project name, or `null` when the item matches no project
     ([lcs items to projects](#lcs-items-to-hive-projects)). The app groups the null ones under
     "Other".
-  - **`title`:** at most 300 characters, one line.
-  - **`detail`:** at most 1000 characters, possibly empty, possibly with line breaks.
-  - **`since`:** when it started waiting, or `null` when the source gives no time (lcs items in
-    v1). Items with `null` come after the timed ones of their kind.
+  - **`title`:** at most 300 characters, one line. For a tell, its first non-empty line.
+  - **`detail`:** at most 1000 characters, possibly empty, possibly with line breaks. A tell's
+    whole text (up to 4000 characters) is in the thread; the app opens the conversation for it.
+  - **`since`:** when it started waiting: a tell's time, an lcs item's `createdAt`, a session's
+    last write. It is `null` only when no source gives a time (a rare session case, below).
+    Items with `null` come after the timed ones of their kind.
   - **`ref`:** a short handle the owner can quote to the CoS ("about SHE-2041 Q2"). The app shows
     it as text.
 - **`projects[]`:** every project `hive projects` lists. Projects with `needs > 0` come first,
@@ -488,8 +501,8 @@ X-Phone-Signature: 0b7cQ8m3...
   - **`messageable`:** the project has a recorded CoS ([sources](#where-each-part-of-the-overview-comes-from)).
     Only these get a "write to the CoS" action. A send to the others is refused with 409.
   - **`needs`:** how many of `needs[]` have this project.
-  - **`report`:** the newest owner-room message from a run, not counting hive's own lines (text
-    starting `hive: `), or `null`. Since migration 0026 (F2092's fix, SHE-1101), the database
+  - **`report`:** news, never an item: the newest owner-room message from a run, not counting
+    hive's own lines (text starting `hive: `), or `null`. Since migration 0026 (F2092's fix, SHE-1101), the database
     refuses a worker's post to an owner room, so such a message is a manager's once 0026 is
     installed.
     `line` is the first non-empty line of that message, cut to 300 characters.
@@ -515,8 +528,9 @@ X-Phone-Signature: 0b7cQ8m3...
 
 ## GET /phone/v1/projects/{project}/thread
 
-The project's phone conversation, as `hive cos thread <project> --json` gives it. Reading it marks
-nothing read. The CoS's own `hive cos inbox` is what marks.
+The project's phone conversation, as `hive cos thread <project> --json` gives it: the owner's
+messages, the CoS's replies, and the CoS's tells (SHE-1127 D2). Reading it marks nothing read. The
+CoS's own `hive cos inbox` is what marks.
 
 **Request:**
 
@@ -536,7 +550,8 @@ GET /phone/v1/projects/deck/thread?after=12 HTTP/1.1
   "project": "deck",
   "messages": [
     {"id": 13, "at": "2026-11-26T15:31:07Z", "from": "owner", "answers": null, "text": "Where is the contract at?"},
-    {"id": 14, "at": "2026-11-26T15:33:40Z", "from": "cos", "answers": 13, "text": "The draft is written. The security review starts next."}
+    {"id": 14, "at": "2026-11-26T15:33:40Z", "from": "cos", "answers": 13, "text": "The draft is written. The security review starts next."},
+    {"id": 17, "at": "2026-11-26T16:02:12Z", "from": "cos", "answers": null, "text": "The contract asks you one question, Q1. Answer here when you can."}
   ],
   "truncated": false
 }
@@ -544,8 +559,10 @@ GET /phone/v1/projects/deck/thread?after=12 HTTP/1.1
 
 - **`messages`:** oldest first, each exactly as `hive cos thread --json` prints it.
   - `id`: numbered across all projects, so ids within one thread have gaps.
-  - `from`: `owner` or `cos`.
-  - `answers`: the owner's message id that a reply answers, else `null`.
+  - `from`: `owner` or `cos`, from the sender column that SHE-1127 D2 adds.
+  - `answers`: the owner's message id that a reply answers, else `null`. A `cos` message with
+    `answers: null` is a tell. The app shows tells and replies in the same thread; it may mark a
+    tell as "from the CoS, for you".
   - `text`: 1 to 4000 characters.
 - **`truncated`:** without `after`, at most the newest 200 messages are returned, and `truncated`
   says whether older ones exist. With `after`, at most 200 messages above it are returned, and
@@ -621,9 +638,25 @@ All commands run as the owner (see [Which process runs the listener](#which-proc
 | `report` | `hive room owner --project <p> --peek --json` (moves no read mark, so the CoS's wake still fires). Take the newest message whose `from` is `run <n>` and whose text does not start with `hive: `. |
 | `running[]` | `deck now --json`: the `mid_turn` entries whose `run.project` is the project. `title` comes from the matching `sessions[]` entry, else the run's issue. |
 | `messageable` | The list of projects with a recorded CoS (from `hive cos start`). **SHE-1138 adds it to hive**, with a JSON form, for example `hive cos list --json` → `[{"project": "deck"}]`. Session ids are not needed and not returned. |
-| `needs[]`, basis `lcs` | `lcs design list --decider me --open`, every page (follow `--cursor`). Proposals become `decision` and questions `question`. `since` is `null`: the list gives no time, and one `lcs design get` per item would cost a call each. |
-| `needs[]`, basis `session` | `claude agents --json`, joined with `deck now --minutes 1440 --json` and `deck list --json` ([open point 2](#sessions-waiting-on-a-permission-prompt-open-point-2-settled)). This `deck now` call is a second one: `running[]` keeps deck's default 15-minute window, because the window also sets `call_state`'s `no_result_since`. |
-| `needs[]`, basis `marked` or `model` | Owner-room posts, according to Q1's answer ([Q1](#she-1137-q1-where-what-needs-the-owner-comes-from-the-owner-decides)) |
+| `needs[]`, kind `cos` | `hive cos thread <p> --json` for each project with a recorded CoS, read without marking (SHE-1127 D2); see [CoS tells](#cos-tells-on-the-owners-list). |
+| `needs[]`, kind `decision` and `question` | lcs's GraphQL API, `designItems` with `filter: {deciderId: <the owner's user id>, status: open}`, every page ([lcs through its GraphQL API](#lcs-through-its-graphql-api)). Proposals become `decision` and questions `question`. |
+| `needs[]`, kind `permission` | `claude agents --json`, joined with `deck now --minutes 1440 --json` and `deck list --json` ([open point 2](#sessions-waiting-on-a-permission-prompt-open-point-2-settled)). This `deck now` call is a second one: `running[]` keeps deck's default 15-minute window, because the window also sets `call_state`'s `no_result_since`. |
+
+Owner rooms feed only `report`. They never feed `needs[]`.
+
+### CoS tells on the owner's list
+
+- **What counts:** a message in a project's thread with `from: "cos"` and `answers: null`.
+  Replies (`answers` set) answer the owner, so they are not items. They show in the conversation.
+- **How long it stays:** a tell is an item until the owner writes in that project's thread after
+  it (any later message with `from: "owner"`). One owner message closes every earlier tell of
+  that project. "Not now" hides a tell for a while, as for any item.
+- **Known limit:** if the owner settles a tell some other way (at the Mac, or in the Signal
+  relay), it stays on the list until their next phone message to that CoS. SHE-1127 D2 gives the
+  CoS no command to close a tell. If this proves noisy, a small hive change (for example, a CoS
+  marking a tell settled) would fix it; it is not part of v1.
+- **Cost:** one `hive cos thread` per project with a CoS, in parallel, within the 15-second
+  build cache. SHE-1138 may keep each thread in memory and read only `--after` the last id.
 
 ### lcs items to hive projects
 
@@ -632,14 +665,64 @@ names (`deck`). The Mac matches them this way:
 
 1. **An item on an issue:** take the newest session in `deck list --since 30d --json` whose `issue`
    is that issue and that has a `run.project`. That project is the item's.
-2. **Otherwise,** the same lookup for the issue's direct sub-issues (`lcs issue get <issue>` lists
-   them). A question on a parent issue then goes to the project working on its sub-issues.
+2. **Otherwise,** the same lookup for the issue's direct sub-issues, read from the same GraphQL
+   API. A question on a parent issue then goes to the project working on its sub-issues.
 3. **Otherwise** (no hive run ever worked on it, or a project-level item such as `AT P6`),
    `project` is `null` and the app shows it under "Other".
 
 This uses only data that exists today. It is correct whenever a hive team worked on the issue,
 which is how the CoS files work for teams. It can be wrong when two projects worked on the same
 issue: the newest run wins.
+
+### lcs through its GraphQL API
+
+Programs read lcs through the server's GraphQL API, which answers JSON. The CLI prints text only,
+and LCS D25 keeps it that way: no `--json` is asked for, and the CLI's text is not parsed (F2131).
+These types are from `schema/lcs.graphql` in the lcs repository (as F2134 read it):
+
+- `viewer { id }`: the owner's user id, asked once when the listener starts. It is the user of the
+  key the listener uses.
+- `designItems(filter: DesignItemFilter, first: Int, after: String): DesignItemConnection!`, with
+  `DesignItemFilter { deciderId, status, kind, owner, due }`. The listener sets
+  `deciderId` to the owner's id and `status: open`. Only proposals and questions can be open.
+- Every item (the `DesignItem` interface) has `kind`, `reference` (`SHE-2041 Q2`), `title`,
+  `createdAt`, `updatedAt`, `issue`, `project` and `url`. `Proposal` and `Question` also have
+  `decider`, `neededBy` (an issue) and `decideBy` (a date).
+- The mapping:
+  - `id` is `lcs:<owner>:<kind letter><number>`, from `reference`;
+  - `ref` is `reference`;
+  - `title` is `title`;
+  - `since` is `createdAt`, to the second;
+  - `detail` is `Needed by <the neededBy issue's key>` and/or `Decide by <decideBy>`, else empty.
+
+  `url` is never sent to the app: it names the lcs server.
+- **Paging:** `first: 50`, then `after` the connection's end cursor until there is no next page.
+  The listener stops at 250 items and adds a warning.
+
+A sketch of the query (SHE-1138 checks the field names it does not see above against the schema,
+for example the paging and issue-key fields):
+
+```graphql
+query OwnerItems($decider: String!, $after: String) {
+  designItems(first: 50, after: $after, filter: {deciderId: $decider, status: open}) {
+    nodes {
+      kind
+      reference
+      title
+      createdAt
+      ... on Proposal { decideBy neededBy { identifier } }
+      ... on Question { decideBy neededBy { identifier } }
+    }
+    pageInfo { hasNextPage endCursor }
+  }
+}
+```
+
+- **Where its address and key come from:** the same settings file the `lcs` CLI reads in the
+  owner's config folder (its server address and API key). The listener reads it at start, keeps
+  the key in memory, and never logs it, sends it to the app, or puts it in an error.
+- **Failure:** a timeout (10 s), an HTTP error or a GraphQL `errors` array leaves the lcs items out
+  and adds a warning. The rest of the overview still answers.
 
 ## Sessions waiting on a permission prompt (open point 2, settled)
 
@@ -658,7 +741,7 @@ takes them from Claude Code's own live check.
 - At each overview build, the listener runs `claude agents --json`, without `CLAUDE_CONFIG_DIR`
   in its environment, as the relay and the daemon do. Each session listed `waiting` becomes one
   item:
-  - `kind: "permission"`, `basis: "session"`;
+  - `kind: "permission"`;
   - `since`: the transcript's last write before the session went quiet, to the minute (seconds
     set to `:00`). It comes from `sessions[].last_change` of `deck now --minutes 1440 --json`,
     which reads the files' own times, so a session started minutes ago is there too. When the
@@ -694,79 +777,48 @@ the alternative. It would do the same with more code, in Rust, and widen SHE-113
 
 ## SHE-1137 Q1: where "what needs the owner" comes from (the owner decides)
 
-**The question:** what puts an owner-room post on the owner's list?
+**The question:** what puts something on the owner's list? Today the Signal relay's model decides,
+reading owner-room text. On 2026-11-26 the owner found that this was wrong. An owner room is the
+managers' channel to their CoS, and the CoS settles most questions itself (AT D17, D40). So the
+relay sent the owner decisions that were already settled (SHE-1127 D2, "why").
 
-- Today the Signal relay's model decides, reading free text (`scripts/relay_instructions.md`, "How
-  you write" and "Up"). Owner rooms carry no field for a message's kind.
-- lcs items and sessions waiting on a prompt are structured, and every option below takes them as
-  they are. Q1 is only about owner-room posts.
+### Recommendation: structured sources only, owner rooms never on the list
 
-**The contract's shape is the same for every option:** only `basis` changes. So SHE-1139's data
-layer does not wait for Q1; only SHE-1138's source does. Until Q1 is decided, the Mac serves the
-`lcs` and `session` items alone.
+This follows the owner's direction of 2026-11-26 and SHE-1127 D2. The owner's list holds exactly
+three sources:
 
-### A. Structured sources only
+1. **CoS tells:** what a CoS brings to the owner with `hive cos tell <project>` (SHE-1127 D2), read
+   from the phone conversation ([CoS tells](#cos-tells-on-the-owners-list)).
+2. **lcs items whose decider is the owner:** open proposals and questions from lcs's GraphQL API
+   ([lcs through its GraphQL API](#lcs-through-its-graphql-api)).
+3. **Sessions waiting on a permission prompt:** `claude agents --json`
+   ([open point 2](#sessions-waiting-on-a-permission-prompt-open-point-2-settled)).
 
-- **What it needs built:**
-  - A hive change: a kind on a manager's post, for example `hive post owner --needs
-    question|decision|blocker "<text>"`. It is stored in a new column (one migration), and
-    `hive room --json` shows it as `"needs": "question"` or `null`.
-  - One paragraph in hive's manager role, saying when to mark.
-  - On the Mac: a marked post is an item while it is that run's newest post in the owner room and
-    no owner-side message (from the owner or the CoS) follows it in that room. Once the manager
-    posts again, or the CoS answers, it leaves the list. This is the rule the daemon's CoS wake
-    already follows for "waits on you".
-- **Cost per refresh:** no model call and no money. One `hive room … --peek --json` per project,
-  all in parallel within the 15-second build cache.
-- **Failure mode:**
-  - A question a manager forgets to mark never reaches the list. It is silent.
-  - It still shows as that project's `report.line` on the overview, and the CoS still gets its
-    usual wake.
-  - Over-marking adds noise, which the owner sees and can correct with the manager.
+Owner rooms are news only: each project's latest report line on the overview, never an item. A
+manager's question in an owner room never reaches the list by itself. It reaches it only when the
+CoS tells the owner.
 
-### B. A model on the Mac
+- **What it needs built:** SHE-1127 D2's `hive cos tell` and its sender column (the daemon team,
+  for the relay too). On the Mac, SHE-1138 reads threads, lcs and `claude agents`. It needs no
+  mark on `hive post` and no model.
+- **Cost per refresh:** no model call and no money. A few subprocesses in parallel (one
+  `hive cos thread` per project with a CoS, `lcs`, `claude agents`, `deck`), within the 15-second
+  build cache.
+- **Failure mode:** something reaches the owner only if a CoS tells them, or it is an lcs item or
+  a prompt. A CoS that forgets to tell leaves it off the list. That is the CoS's job under AT D17,
+  and `roles/cos.md` gains the rule (SHE-1127 D2 item 5). A tell settled outside the phone stays
+  on the list until the owner's next message to that CoS ([known limit](#cos-tells-on-the-owners-list)).
+  If D2 is not installed yet, the list has only lcs items and prompts.
 
-- **What it needs built:**
-  - A classifier in the listener. It sends each new owner-room post, with no tools, to a small
-    model, the way hive's title job does (`claude -p`, no tools, an empty folder, the agents'
-    account). It gets back one label: `decision`, `question`, `blocker` or `news`.
-  - A cache of labels by message id, kept in a file outside the repository.
-  - The same "newest post of the run, no owner-side answer after it" rule as A.
-- **Cost per refresh:**
-  - Naively, one model call per refresh: every poll, about one a minute while the app is open.
-  - With the cache, no call when no new post has arrived, and one batched call for the posts that
-    arrived since the last build. That is a few calls an hour, at small-model prices.
-  - Each call adds 2 to 10 seconds to the build that makes it.
-- **Failure mode:**
-  - It misjudges both ways. A question can be labeled news, and so be silently missed, as in A.
-  - Its input is agent-written text, so a manager's post can steer the label, though only within
-    the four labels.
-  - When the model or its account is unavailable (a usage limit, the balancer's pause), unlabeled
-    posts are left out, and `warnings[]` says so.
-  - Owner-room text goes to the model provider, as it does with the relay today.
+### Rejected alternatives
 
-### C. Both
-
-- **What it needs built:** all of A, and B's classifier, which runs only on unmarked posts.
-- **Cost per refresh:** as A for marked posts. Model calls are as B with its cache, but only for
-  unmarked posts: fewer as managers learn to mark.
-- **Failure mode:**
-  - Marked posts are deterministic. Unmarked ones carry B's misjudgments.
-  - This option has the most code and the most moving parts: two paths to test, and one model
-    dependency on the overview.
-
-### Recommendation: A
-
-- **What weighed most:** A is deterministic and testable, and costs nothing per refresh. A
-  missed item is the manager's missing mark, which can be seen and fixed.
-- B's misses are just as silent, harder to explain, and can be steered by the text itself.
-- In v1, A's silent miss is softened twice:
-  - The overview shows every project's latest report line, so an unmarked question is visible,
-    only not flagged.
-  - The Signal relay stays until the app replaces it (SHE-890 D7), still classifying with its
-    model.
-- C can be added later with no change to this contract, only a new `basis` value already listed,
-  if marking proves unreliable in practice.
+- **A. Managers mark owner-room posts** (a kind on `hive post owner`). Rejected: the post goes to
+  the CoS, which settles most such questions itself (AT D17, D40), so a mark would still send settled questions
+  to the owner. It would also be a second mark beside D2's tell.
+- **B. A model classifies owner-room text** (as the relay did). Rejected: this is exactly what
+  sent the owner settled decisions. It also costs a model call for each new post, it can misjudge,
+  and agent-written text can steer it.
+- **C. Both A and B.** Rejected for both reasons, and it has the most code.
 
 ## "Not now" (on the phone only)
 
@@ -809,21 +861,25 @@ that both sides can build.
 - **lcs items are matched to projects** through hive runs' issues ([lcs items to projects](#lcs-items-to-hive-projects)).
 - **"Not now"** is phone-only (the CoS's v1 choice under AT D17).
 
-**The owner's question:** SHE-1137 Q1, recommended A.
+**The owner's question:** SHE-1137 Q1. The recommendation is the structured option: CoS tells
+(SHE-1127 D2), lcs items whose decider is the owner, and sessions waiting on a prompt, with owner
+rooms as news only. It follows the owner's direction of 2026-11-26, and the work CoS records Q1's
+decision. Until then, this contract describes that option.
 
 ## Notes for SHE-1138 (Mac side)
 
 - **Hive changes:**
-  - Required: the list of projects with a recorded CoS, with JSON.
-  - Under Q1 A or C: also a kind on `hive post owner`.
-  - None for permission prompts.
+  - Required, built in SHE-1138: the list of projects with a recorded CoS, with JSON.
+  - Required, built by the daemon team: SHE-1127 D2's `hive cos tell` and the sender column, which
+    `hive cos thread --json`'s `from` reads. SHE-1138 does not build it, but its CoS-tell items
+    wait for it.
+  - None for permission prompts, and no mark on `hive post`.
 - **`hive cos send` prints a line, not JSON:** `phone message #15 stored for deck's CoS`. The
   listener takes the id from it with an anchored pattern (`^phone message #([0-9]+) stored for `).
   A line that does not match is a 502. Adding `--json` to `hive cos send` is optional, and not
   needed by this contract.
-- **`lcs design list` has no JSON output.** The listener parses its lines
-  (`<owner> <item> [open] <title> (needed by <issue>)`) and follows `more: --cursor …`. A line it
-  cannot parse is skipped and counted in `warnings[]`.
+- **lcs is read through its GraphQL API**, never by parsing the CLI's text, and no `--json` is
+  asked of the CLI (LCS D25, F2131). See [lcs through its GraphQL API](#lcs-through-its-graphql-api).
 - **`hive room --json`** gives `time` to the minute, in `YYYY-MM-DD HH:MM` (UTC). Normalize it to
   RFC 3339.
 - **The build cache** (15 seconds) and the rate limits are in memory. A restart clears them.
@@ -835,6 +891,8 @@ that both sides can build.
   - response signatures;
   - 413, 415 and 422 bodies;
   - each source failing alone (a warning, not a 502);
+  - a tell on the list until the owner's next message in that thread; replies never on the list;
+    an owner-room post never on the list;
   - `unknown_project` reaching no command.
 - **`README.md`'s "HTTP API"** gains the listener's routes once they are built. Until then, it
   links here as the planned contract.
