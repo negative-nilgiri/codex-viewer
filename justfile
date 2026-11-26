@@ -80,8 +80,13 @@ up: setup
     #!/usr/bin/env bash
     set -eu
     if pgrep -f '{{viewer_process}}' >/dev/null; then
-        echo "The viewer is already running. Use just restart to rebuild and restart it."
-        exit 0
+        # Any process can carry that command line, a worker's decoy too: only check_viewer.sh says it is ours.
+        if scripts/check_viewer.sh; then
+            echo "The viewer is already running. Use just restart to rebuild and restart it."
+            exit 0
+        fi
+        echo "A process looks like the viewer but isn't answering as this viewer. Find it with pgrep -fl run_viewer.sh and stop it (just down stops every match) before starting." >&2
+        exit 1
     fi
     echo "Building the frontend..."
     if ! npm --prefix frontend run build > data/viewer.log 2>&1; then

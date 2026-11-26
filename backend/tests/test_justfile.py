@@ -1,5 +1,6 @@
 import os
 import shutil
+import signal
 import socketserver
 import subprocess
 import tempfile
@@ -149,3 +150,68 @@ def test_health_fails_without_the_backend_even_when_the_viewer_holds_its_port(fo
     assert "The backend isn't answering" in result.stderr
     assert len(received) == 1
     assert TOKEN not in received[0]
+
+
+def test_run_viewer_refuses_a_socket_folder_that_is_not_private(folder):
+    """The socket and vite.pid are trusted only because no one else can write their folder."""
+    shared = folder / "shared"
+    shared.mkdir(mode=0o755)
+    shared.chmod(0o755)
+    result = subprocess.run(
+        [str(REPOSITORY / "scripts" / "run_viewer.sh")],
+        cwd=REPOSITORY,
+        env={
+            **os.environ,
+            "VIEWER_PORT": "1",
+            "VIEWER_TOKEN_FILE": str(folder / "token"),
+            "VIEWER_API_SOCKET": str(shared / "api.sock"),
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 1
+    assert "must be yours with mode 0700" in result.stderr
+    assert list(shared.iterdir()) == []
+
+
+def test_up_does_not_trust_a_decoy_that_looks_like_the_viewer(folder):
+    """A worker's 'bash .../scripts/run_viewer.sh' holding the port must not make just up exit 0."""
+    probe = subprocess.run(["pgrep", "-f", "pytest"], capture_output=True, text=True)
+    if probe.returncode > 1:
+        pytest.skip(f"pgrep cannot list processes here: {probe.stderr.strip()}")
+    decoy_script = folder / "scripts" / "run_viewer.sh"
+    decoy_script.parent.mkdir()
+    # bash stays the parent of sleep, so its command line keeps matching just's pgrep pattern.
+    decoy_script.write_text("sleep 60\n")
+    # The port is held too, by a server that asks for the token like Vite.
+    server, _ = squatter(401, {"WWW-Authenticate": "Bearer"})
+    decoy = subprocess.Popen(["bash", str(decoy_script)], start_new_session=True)
+    try:
+        matches = subprocess.run(
+            ["pgrep", "-f", "bash .*scripts/[r]un_viewer.sh"],
+            capture_output=True,
+            text=True,
+        ).stdout.split()
+        assert str(decoy.pid) in matches
+        result = subprocess.run(
+            # --no-deps: setup would write .env and config/ into the repository.
+            ["just", "--justfile", str(REPOSITORY / "justfile"), "--no-deps", "up"],
+            cwd=REPOSITORY,
+            env={
+                **os.environ,
+                "VIEWER_PORT": str(server.server_address[1]),
+                "VIEWER_TOKEN_FILE": str(folder / "token"),
+                "VIEWER_API_SOCKET": str(folder / "api.sock"),
+            },
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    finally:
+        os.killpg(decoy.pid, signal.SIGKILL)
+        decoy.wait()
+        stop(server)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "already running" not in result.stdout
+    assert "looks like the viewer" in result.stderr

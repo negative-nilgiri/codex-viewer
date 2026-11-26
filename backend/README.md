@@ -6,7 +6,7 @@ FastAPI and standard-library SQLite backend for the agent Sessions Viewer.
 uv sync
 uv run pytest
 uv run viewer --help
-uv run uvicorn session_viewer_backend.api:app --reload
+uv run uvicorn session_viewer_backend.api:app --reload --uds ~/.hive/viewer/api.sock  # a Unix socket, never TCP
 ```
 
 Configuration (the repository's `justfile` sets all of these to folders in the

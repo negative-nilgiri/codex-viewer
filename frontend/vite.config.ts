@@ -234,7 +234,8 @@ export default defineConfig({
       '/api': {
         // host and port only satisfy the type: with socketPath, Node connects to the socket.
         target: {
-          socketPath: process.env.VIEWER_API_SOCKET ?? join(homedir(), '.hive', 'viewer', 'api.sock'),
+          // || not ??: an empty value would leave no socketPath, and the proxy would dial 127.0.0.1:80.
+          socketPath: process.env.VIEWER_API_SOCKET || join(homedir(), '.hive', 'viewer', 'api.sock'),
           host: '127.0.0.1',
           port: 80,
         },

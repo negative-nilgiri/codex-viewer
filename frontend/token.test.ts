@@ -138,14 +138,18 @@ for (const [name, headers] of [
   })
 }
 
-test('the /api proxy targets VIEWER_API_SOCKET, by default ~/.hive/viewer/api.sock, and no TCP port', async () => {
+test('the /api proxy targets VIEWER_API_SOCKET, by default (unset or empty) ~/.hive/viewer/api.sock, and no TCP port', async () => {
   const apiProxy = { target: { socketPath: apiSocket, host: '127.0.0.1', port: 80 }, changeOrigin: false }
   assert.partialDeepStrictEqual(server.config.preview.proxy?.['/api'], apiProxy)
-  delete process.env.VIEWER_API_SOCKET
   try {
-    const loaded = await loadConfigFromFile({ command: 'serve', mode: 'test' }, join(import.meta.dirname, 'vite.config.ts'))
-    const socketPath = join(homedir(), '.hive', 'viewer', 'api.sock')
-    assert.deepEqual(loaded?.config.server?.proxy?.['/api'], { ...apiProxy, target: { ...apiProxy.target, socketPath } })
+    // Unset or empty: an empty socketPath would make the proxy dial TCP 127.0.0.1:80.
+    for (const value of [undefined, '']) {
+      if (value === undefined) delete process.env.VIEWER_API_SOCKET
+      else process.env.VIEWER_API_SOCKET = value
+      const loaded = await loadConfigFromFile({ command: 'serve', mode: 'test' }, join(import.meta.dirname, 'vite.config.ts'))
+      const socketPath = join(homedir(), '.hive', 'viewer', 'api.sock')
+      assert.deepEqual(loaded?.config.server?.proxy?.['/api'], { ...apiProxy, target: { ...apiProxy.target, socketPath } }, JSON.stringify(value))
+    }
   } finally {
     process.env.VIEWER_API_SOCKET = apiSocket
   }

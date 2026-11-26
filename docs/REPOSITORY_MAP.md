@@ -21,7 +21,7 @@ Markdown documents (read-only) ──────┘              vite preview s
 
 - Backend: Python 3.14, FastAPI, standard-library `sqlite3`, managed with `uv`.
 - Frontend: React 19 + TypeScript + Vite (React Compiler enabled), `react-virtuoso`.
-- Runtime: native processes, started by `scripts/run_viewer.sh` through `just up` (background) or `just serve` (foreground): uvicorn on the Unix socket `VIEWER_API_SOCKET` (default `~/.hive/viewer/api.sock`, folder mode 0700, a stale socket file left by a crash removed at start, vite preview's PID in `vite.pid` beside it) and `vite preview` on `127.0.0.1:VIEWER_PORT` (41730), which proxies `/api` to the socket. Both refuse every request without the access token in `VIEWER_TOKEN_FILE` (default `~/.hive/viewer/token`, made by `just token`).
+- Runtime: native processes, started by `scripts/run_viewer.sh` through `just up` (background) or `just serve` (foreground): uvicorn on the Unix socket `VIEWER_API_SOCKET` (default `~/.hive/viewer/api.sock`, folder mode 0700 and yours or it refuses to start, a stale socket file left by a crash removed at start, vite preview's PID in `vite.pid` beside it) and `vite preview` on `127.0.0.1:VIEWER_PORT` (41730), which proxies `/api` to the socket. Both refuse every request without the access token in `VIEWER_TOKEN_FILE` (default `~/.hive/viewer/token`, made by `just token`).
 
 ## Vocabulary (the code is inconsistent, so read this)
 
@@ -227,7 +227,7 @@ fixtures that build tiny JSONL transcripts):
 | `test_claude.py` | Claude adapter filtering and incremental sync |
 | `test_deck.py` | Deck endpoints with a fake deck script: filters, validation, 502 cases |
 | `test_archive.py` | Archive round trip and tamper detection |
-| `test_justfile.py` | `just health` sends no credential to the TCP port |
+| `test_justfile.py` | `just health` sends no credential to the TCP port and checks the PID that holds it; `just up` distrusts a decoy; `run_viewer.sh` refuses a non-private socket folder |
 
 The frontend has no unit tests of the app. Its check is lint, the TypeScript/Vite build, and `npm test` (`token.test.ts`, the token gate in `vite.config.ts`).
 
