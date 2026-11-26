@@ -232,6 +232,8 @@ def test_a_403_is_never_signed_even_with_a_well_formed_nonce(phone):
     [
         None,
         "short",
+        b64(bytes(15)),
+        b64(bytes(17)),
         "AAAAAAAAAAAAAAAAAAAAAA==",
         "AAAAAAAAAAAAAAAAAAAAA+",
         "AAAAAAAAAAAAAAAAAAAAAB",
