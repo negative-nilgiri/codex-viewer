@@ -1,9 +1,29 @@
 # The iPhone app's API on the work Mac (SHE-1137)
 
-Version: **v0.2** (draft, before the security review)
+Version: **v0.3** (draft, after the security review of v0.2)
 
 ## Changelog
 
+- **v0.3** (2026-11-26): applies the security review of v0.2 (security run 1289): 1 blocker,
+  6 should-fix and 5 minor findings.
+  - Every request and response body is sealed with ChaCha20-Poly1305, under a key derived from
+    the app key with HKDF. Signing uses a second derived key. The thread and send routes become
+    `POST /phone/v1/thread` and `POST /phone/v1/send`, with the project inside the seal (F2335,
+    B1).
+  - A failed bind fails closed and is shown to the owner. The app never resends after an
+    unchecked answer (B1).
+  - The listener binds and pins both tailnet families, IPv4 and IPv6 (S1). It never sets
+    `SO_REUSEPORT` (S2).
+  - Items gain `filed_by`, and lcs items are a stated known limit (S3). Rules for holding the lcs
+    key (S4). `just phone-key` refuses to run through an agent (S5). The P1 fallback waits for
+    SHE-1100's B1 (S6).
+  - The pin is checked (M1). One rule says which responses are signed (M2). No header is taken
+    from an unchecked answer (M3). Connections before authentication are bounded (M5).
+  - The threat model's squatter row is corrected.
+  - A test vector for key derivation and request signing; the sealed-envelope vector is left to
+    SHE-1138. The listener is supervised apart from the viewer, so its exit never stops the viewer.
+  - The lcs GraphQL call is pinned down: the endpoint and auth, paging, `identifier`, and
+    sub-issues through `issues(filter: {parent: …})`.
 - **v0.2** (2026-11-26): the owner's list follows the owner's direction and SHE-1127 D2. It
   holds CoS tells (`hive cos tell`), lcs items whose decider is the owner, and sessions waiting
   on a permission prompt. Owner-room posts are never items; they are news (the report line).
@@ -53,13 +73,13 @@ for them.
 ## Contents
 
 1. [Map: SHE-1137's coverage items to sections](#map-she-1137s-coverage-items-to-sections)
-2. [Access](#access): the app listener, transport, the app key, signed requests, where replies
-   are read, which process runs the listener
+2. [Access](#access): the app listener, transport, the app key, signed and sealed messages,
+   where replies are read, which process runs the listener
 3. [Threat model](#threat-model)
 4. [Common rules for every endpoint](#common-rules-for-every-endpoint)
 5. [GET /phone/v1/overview](#get-phonev1overview): the overview and the owner's list
-6. [GET /phone/v1/projects/{project}/thread](#get-phonev1projectsprojectthread)
-7. [POST /phone/v1/projects/{project}/messages](#post-phonev1projectsprojectmessages)
+6. [POST /phone/v1/thread](#post-phonev1thread)
+7. [POST /phone/v1/send](#post-phonev1send)
 8. [Where each part of the overview comes from](#where-each-part-of-the-overview-comes-from)
 9. [Sessions waiting on a permission prompt (open point 2, settled)](#sessions-waiting-on-a-permission-prompt-open-point-2-settled)
 10. [SHE-1137 Q1: where "what needs the owner" comes from (the owner decides)](#she-1137-q1-where-what-needs-the-owner-comes-from-the-owner-decides)
@@ -77,18 +97,19 @@ for them.
 | Overview: a project with nothing for the owner takes one line (AT D53) | `projects[].needs == 0`; [Notes for SHE-1139](#notes-for-she-1139-the-app) |
 | The owner's list: what needs the owner; news kept apart (SHE-1127 D1, as amended by D2) | `needs[]` and its `kind`; [Q1](#she-1137-q1-where-what-needs-the-owner-comes-from-the-owner-decides); [CoS tells](#cos-tells-on-the-owners-list); [open point 2](#sessions-waiting-on-a-permission-prompt-open-point-2-settled) |
 | "Not now" only on the phone, 3 hours by default (AT D50, D52), no write endpoint | ["Not now"](#not-now-on-the-phone-only) |
-| Conversation: send to a project's CoS with `hive cos send`, never typed into a pane (AT D36) | [POST …/messages](#post-phonev1projectsprojectmessages) |
-| Conversation: read the thread as `hive cos thread` gives it (replies and CoS tells) | [GET …/thread](#get-phonev1projectsprojectthread) |
+| Conversation: send to a project's CoS with `hive cos send`, never typed into a pane (AT D36) | [POST /phone/v1/send](#post-phonev1send) |
+| Conversation: read the thread as `hive cos thread` gives it (replies and CoS tells) | [POST /phone/v1/thread](#post-phonev1thread) |
 | Conversation: which projects can be messaged | `projects[].messageable`; [sources](#where-each-part-of-the-overview-comes-from) |
 | Access: the listener binds the tailnet address, and accepts only the app's IP, its credential and no `Origin` (AT D36, D39) | [The app listener](#the-app-listener) |
 | Access: how reads are reached (plain HTTP, ATS exception for `ts.net`, HTTPS left to the owner) | [Transport](#transport) |
 | Access: the credential, one or two (AT D37 vs D39) | [The app key](#the-app-key); [choice P1](#choices-proposed-for-the-owner-and-settled-here) |
 | Access: where replies are read | [Where replies are read](#where-replies-are-read) |
-| Access: replay | [Signed requests and responses](#signed-requests-and-responses) |
+| Access: replay | [Signed and sealed messages](#signed-and-sealed-messages) |
 | Every endpoint: method, path, request and response JSON, errors, limits | [Common rules](#common-rules-for-every-endpoint), then one section per endpoint |
 | Open point 1 (Q1) | [Q1](#she-1137-q1-where-what-needs-the-owner-comes-from-the-owner-decides) |
 | Open point 2 (permission prompts) | [Sessions waiting on a permission prompt](#sessions-waiting-on-a-permission-prompt-open-point-2-settled) |
 | SHE-1135: how an lcs item is matched to a hive project | [lcs items to projects](#lcs-items-to-hive-projects) |
+| Security review of v0.2: sealed bodies, fail-closed bind, both families, lcs limit | [Signed and sealed messages](#signed-and-sealed-messages); [Which process runs the listener](#which-process-runs-the-listener); [Threat model](#threat-model); [lcs items are not authenticated](#lcs-items-are-not-authenticated) |
 
 ## Access
 
@@ -98,31 +119,33 @@ for them.
 handles reads as well as sends. AT D36 and D39 call it the "send-only listener". Here it becomes
 the **app listener**: it serves only the app, and it is still the only way to send.
 
-- **Where it listens:** it binds the work Mac's own tailnet address, on its own port (default
-  41732, `VIEWER_PHONE_PORT`). It never binds loopback or the wildcard address. It is never
-  reached through `tailscale serve`.
-  - `tailscale serve` connects from loopback, where every local process is too (F2072).
+- **Where it listens:** on the work Mac's own two tailnet addresses, IPv4 and IPv6, on one port
+  (default 41732, `VIEWER_PHONE_PORT`).
+  - It binds both, because MagicDNS gives the Mac's name both an IPv4 and an IPv6 address, and
+    iOS may try IPv6 first. A family left unbound could be bound by a worker, which would then
+    receive the phone's requests while the listener runs (security review S1).
+  - It never binds loopback or the wildcard address. It is never reached through
+    `tailscale serve`, which connects from loopback, where every local process is too (F2072).
   - With a direct bind, the kernel's TCP peer address is the client's real tailnet address.
 - **What it accepts:** a request is served only when all of these hold, checked in this order:
-  1. The TCP peer address equals the phone's tailnet address. It is pinned in the Mac's
-     configuration (`VIEWER_PHONE_PEER` in the viewer's gitignored `.env`). Otherwise the answer
-     is 403 `peer_refused`.
-     - Both the bind and the pin are the IPv4 tailnet addresses, so they are the same family.
-       MagicDNS gives the Mac's name an IPv6 address too; a connection over IPv6 is refused, and
-       the app must still reach the IPv4 address ([Notes for SHE-1139](#notes-for-she-1139-the-app)).
+  1. The TCP peer address is one of the phone's two tailnet addresses. They are pinned in the
+     Mac's configuration (`VIEWER_PHONE_PEER` and `VIEWER_PHONE_PEER6` in the viewer's gitignored
+     `.env`). Otherwise the answer is 403 `peer_refused`.
      - WireGuard drops packets whose source does not match the sending device's key. So no
        process on the Mac, and no other tailnet device, can send from the phone's address.
   2. The request has no `Origin` header. Otherwise 403 `origin_refused`.
      - Browsers add `Origin` to every request that is not GET or HEAD, and to every
        cross-origin fetch. This shuts out any web page, including Safari on the phone itself,
        which shares the phone's tailnet address.
-  3. The request is signed with the app key ([Signed requests and responses](#signed-requests-and-responses)).
+  3. The request is signed with the app key ([Signed and sealed messages](#signed-and-sealed-messages)).
      Otherwise 401.
 - **What it serves:** only the three routes below, under `/phone/v1/`. The viewer's routes
   (transcripts, documents, annotations, `/api/deck/*`) are not served there. Every other path
   answers 404 once checks 1 to 3 have passed, and 403 or 401 before that.
-- **Proxy headers:** it runs with `--no-proxy-headers` (uvicorn), so `X-Forwarded-For` and
-  similar headers are never taken as the peer address.
+- **Proxy headers:** it takes no proxy header (uvicorn's `proxy_headers` off), so
+  `X-Forwarded-For` and similar headers are never taken as the peer address.
+- **A Tailscale ACL** that lets only the phone reach this port would add a second wall. It is the
+  owner's choice, made in the tailnet's admin settings, and the contract does not need it.
 
 Why P1 rather than sends on the listener and reads on the viewer:
 
@@ -130,7 +153,7 @@ Why P1 rather than sends on the listener and reads on the viewer:
   conversation. A worker today reads only its own project's owner room.
 - On the viewer, these reads would sit behind `tailscale serve`, so they would arrive from
   loopback. There the only check is the viewer's token (SHE-1100), and that token can be stolen
-  today: blocker B1 of SHE-1100, and F2106. SHE-1100 is parked.
+  today: blocker B1 of SHE-1100, and F2105 to F2107. SHE-1100 is parked.
 - On the listener, the phone's address pin holds for reads as well as sends, whatever SHE-1100
   becomes.
 - The app needs one host, one port and one credential.
@@ -140,9 +163,12 @@ flows. Phone text reaches the CoS's transcript through `hive cos inbox`, and the
 that transcript to any local process until SHE-1100 is installed (F2093). The order of SHE-1138
 after SHE-1100 stays.
 
-If the owner rejects P1, the same endpoints move under the viewer's `/api/phone/v1/`, reached
+**If the owner rejects P1,** the same endpoints move under the viewer's `/api/phone/v1/`, reached
 through `tailscale serve`. The app then carries two credentials: the viewer's token for reads
-(AT D37) and the app key for sends. The request and response bodies do not change.
+(AT D37) and the app key for sends. The message format does not change. **The cost:** these routes
+gather every project's report line, every lcs item for the owner and every thread, and behind
+the viewer their only guard is the viewer's token, which a worker can steal today. So under the
+fallback they ship only once SHE-1100's blocker B1 is closed (security review S6).
 
 ### Transport
 
@@ -153,10 +179,14 @@ through `tailscale serve`. The app then carries two credentials: the viewer's to
   insecure loads for `ts.net` and its subdomains only (`NSExceptionDomains` → `ts.net` with
   `NSIncludesSubdomains` and `NSExceptionAllowsInsecureHTTPLoads`), and nothing else. SHE-1139
   adds it.
+- **On the Mac itself, WireGuard does not help:** a worker that holds the listener's port receives
+  the plain HTTP the tunnel delivers. So the contract gives messages their own protection, against
+  that worker ([Signed and sealed messages](#signed-and-sealed-messages)):
+  - every body is sealed, which keeps it confidential;
+  - every request and response is signed, which proves where it comes from.
 - **HTTPS** on the Mac's tailnet name would publish that name in certificate logs, which reverses
-  AT D34's premise. Only the owner can choose that. This contract does not need it: signed
-  requests and responses ([below](#signed-requests-and-responses)) give the integrity that HTTPS
-  would add against a process on the Mac that holds the port.
+  AT D34's premise. Only the owner can choose that. This contract does not need it: sealing and
+  signing give what HTTPS would add against a process on the Mac that holds the port.
 
 ### The app key
 
@@ -165,14 +195,26 @@ through `tailscale serve`. The app then carries two credentials: the viewer's to
   token.
 - **What it is:** 32 random bytes, written as base64url without padding (43 characters). Example
   of the shape only, obviously fake: `EXAMPLE-KEY-NOT-REAL-xxxxxxxxxxxxxxxxxxxxx`.
-- **Created on the Mac** by a command that SHE-1138 adds (for example `just phone-key`), run by the
-  owner in their own terminal.
+- **Two working keys come from it**, derived on both sides with HKDF-SHA256 (RFC 5869):
+  - the input is the app key's 32 bytes, with an empty salt, and the output is 32 bytes;
+  - the **signing key** has `info` = `phone-api v1 sign`;
+  - the **sealing key** has `info` = `phone-api v1 seal`.
+
+  The app key itself is used for nothing else. On the Mac, HKDF comes from the `cryptography`
+  package; on iOS, from CryptoKit's `HKDF<SHA256>`.
+- **Created on the Mac** by a command that SHE-1138 adds (for example `just phone-key`). The owner
+  runs it **in a plain terminal, never through an agent**: not through Claude Code's `!`, and not
+  in a pane an agent reads. A key printed into a transcript is readable by workers through the
+  viewer until SHE-1100 (F2093, security review S5).
+  - The command refuses to run when its output is not a terminal, or when it runs inside Claude
+    Code (`CLAUDECODE` set) or inside a hive run (`HIVE_RUN_ID` set, the variable hive identifies
+    a run by).
   - It shows the key once, as text and, where the Mac can draw one, as a QR code in the terminal.
   - It stores the key in the owner's login keychain, as a generic password: service
     `sessions-viewer.phone-app`. The listener reads it from there when it starts.
   - It never writes the key to a file, a log, lcs or a room.
-- **Why the keychain and not a hash:** checking a signature needs the key itself. SHE-1138 allows
-  "a hash or the keychain", and this contract takes the keychain.
+- **Why the keychain and not a hash:** checking a signature and opening a seal need the key
+  itself. SHE-1138 allows "a hash or the keychain", and this contract takes the keychain.
 - **On the phone:** the owner enters the key in the app's settings, by pasting it or scanning the
   QR code. The app keeps it in the iOS keychain (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`),
   never in `UserDefaults`, a file, a log or a screenshot.
@@ -181,23 +223,23 @@ through `tailscale serve`. The app then carries two credentials: the viewer's to
   The old key fails at once with 401 `signature_invalid`. If the phone is lost: make a new key,
   and remove the phone from the tailnet.
 
-### Signed requests and responses
+### Signed and sealed messages
 
-**Decided in this contract (within AT D39's "its own credential"): every request is signed, and
-the listener refuses a replayed one. Every response is signed too.** The app key never crosses the
-network.
+**Decided (F2335, after security review B1): every request and response body is sealed with the
+sealing key, and every request and response is signed with the signing key. The listener refuses
+a replayed request.** The app key never crosses the network.
 
-Why sign rather than send the key as a bearer token:
+Why both:
 
 - Workers can bind any address and port, and their servers are reachable at the Mac's tailnet
-  address (F2106).
-- While the listener is down (a restart, the Mac booting before Tailscale is up), a worker can
-  take port 41732 and receive the app's next request. Over plain HTTP, a bearer token in that
-  request would be captured.
-- A replay of a captured request is already refused by the address pin: it would come from the
-  Mac or another device, not from the phone. The real gain is that a captured signed request
-  holds no reusable secret.
-- Signing the responses also stops that same squatter from showing the owner made-up items or a
+  address (F2106). A worker that holds the listener's port receives the phone's requests. It can
+  take that port when the listener is down: at a restart, the worker binds in a loop and wins the
+  race (security review T4, shown from the worker sandbox).
+- **Sealing** keeps what it receives meaningless: no message text, no project name, no item. The
+  project name is inside the sealed body, never in the path.
+- **Signing** means a captured request holds no reusable secret. A replay is refused anyway: by
+  the address pin, the nonce cache and the time window.
+- **Signed and sealed responses** stop the squatter from showing the owner made-up items or a
   made-up CoS reply. A forged "approve this at the Mac" reply would otherwise be an easy trick.
 
 **Request headers** (all required on every request):
@@ -206,23 +248,45 @@ Why sign rather than send the key as a bearer token:
 |---|---|
 | `X-Phone-Time` | Unix time in whole seconds, from the phone's clock, e.g. `1795713600` |
 | `X-Phone-Nonce` | 16 random bytes, base64url without padding (22 characters), new for every request, retries included |
-| `X-Phone-Signature` | base64url without padding of HMAC-SHA256(app key, request string) |
+| `X-Phone-Signature` | base64url without padding of HMAC-SHA256(signing key, request string) |
 
 **The request string** is these five lines, joined by `\n` (no trailing newline):
 
 ```text
 <METHOD>
-<the request target: the path and, when there is one, ? and the query, byte for byte as on the request line, e.g. /phone/v1/projects/deck/thread?after=12>
+<the request target: the path and, when there is one, ? and the query, byte for byte as on the request line, e.g. /phone/v1/thread>
 <X-Phone-Time>
 <X-Phone-Nonce>
-<lowercase hex SHA-256 of the body bytes; of the empty string for a GET>
+<lowercase hex SHA-256 of the body bytes as sent (the sealed envelope); of the empty string for a GET>
 ```
 
 **The request target** is the exact percent-encoded string on the HTTP request line. The app signs
 the string it sends (with URLSession: build the URL from that string, and do not let it re-encode
 it). The Mac signs the raw ASGI `raw_path`, plus `?` and `query_string` when the query is not
-empty, never Starlette's decoded `request.url.path`. Paths in this contract use only ASCII letters,
-digits, `-`, `_`, `/`, `?`, `=`, so encoding should not differ in practice.
+empty, never Starlette's decoded `request.url.path`. The three paths in this contract have no
+query and use only ASCII letters and `/`.
+
+**The sealed envelope.** Every request body (the two POSTs) and every sealed response body is this
+JSON object, and nothing else:
+
+```json
+{"sealed": "<base64url without padding of: 12-byte nonce, then ciphertext, then 16-byte tag>"}
+```
+
+- The cipher is ChaCha20-Poly1305 (RFC 8439), keyed with the sealing key, with a fresh random
+  12-byte nonce for every body. CryptoKit's `ChaChaPoly.SealedBox.combined` has exactly this
+  layout. On the Mac, `cryptography`'s `ChaCha20Poly1305` makes it.
+- The plaintext is the UTF-8 JSON that each endpoint section shows. Before sealing, it is padded
+  with trailing spaces (still valid JSON) to the next multiple of 256 bytes. The sealed size then
+  tells a squatter only roughly how long a text is.
+- **Associated data** ties each body to its own exchange, so a sealed body cannot be moved to
+  another request or response. It is the exact string below, joined by `\n`:
+  - for a request: `request`, then the method, the request target, `X-Phone-Time` and
+    `X-Phone-Nonce`, each on its own line;
+  - for a response: `response`, then the HTTP status code and the request's `X-Phone-Nonce`,
+    each on its own line.
+- A request body whose seal does not open, or whose plaintext is not the endpoint's JSON, is 400
+  `seal_invalid`. The signature has already passed by then, so this means a bug, not an attacker.
 
 **The listener checks**, after the peer address and `Origin`:
 
@@ -230,58 +294,119 @@ digits, `-`, `_`, `/`, `?`, `=`, so encoding should not differ in practice.
 - that `X-Phone-Time` is within 60 seconds of its own clock, else 401 `time_skew`. The body then
   carries `server_time`, so the app can say that the phone's clock is off;
 - the signature, compared in constant time, else 401 `signature_invalid`;
-- that the nonce has not been seen in the last 120 seconds, else 401 `nonce_reused`. Nonces are
-  kept in memory for 120 seconds, so the cache never grows past what that window holds.
+- that the nonce has not been seen in the last 120 seconds, else 401 `nonce_reused`. A nonce is
+  recorded only after its signature passed, so unauthenticated requests never fill the cache.
+  Nonces are kept in memory for 120 seconds, so the cache never grows past what that window holds;
+- for a POST, that its seal opens, else 400 `seal_invalid`.
 
-**Response signing:** every response to a request from the phone's address that carried a
-well-formed `X-Phone-Nonce` has `X-Phone-Signature` = base64url of HMAC-SHA256(app key, response
-string). This includes the errors, 401 among them. A 403 (wrong peer, or `Origin`) is never signed:
-otherwise any tailnet device or local worker could collect valid signatures over nonces it chose.
-The response string is:
+**Which responses are signed and sealed:** every response to a request that came from one of the
+phone's pinned addresses **and** carried a well-formed `X-Phone-Nonce`, errors included. The body
+is sealed as above, and `X-Phone-Signature` is base64url of HMAC-SHA256(signing key, response
+string). The response string is:
 
 ```text
 response
 <HTTP status code, e.g. 200>
 <the request's X-Phone-Nonce>
-<lowercase hex SHA-256 of the response body bytes>
+<lowercase hex SHA-256 of the response body bytes as sent (the sealed envelope)>
 ```
 
-The app drops any response whose signature is missing or wrong, and shows "the Mac's answer could
-not be checked". It never shows that response's content.
+All other responses are neither signed nor sealed, and their body is a fixed error with no
+content. These are a 403 (a wrong peer, or `Origin`) and a 401 `signature_missing` whose nonce is
+missing or malformed. A 403 is never signed: otherwise any tailnet device or local worker could
+collect valid signatures over nonces it chose.
+
+**Test vector** (made-up key; computed with Python's standard library, and its HKDF code checked
+against RFC 5869's test case 3):
+
+| Input or output | Value |
+|---|---|
+| App key (base64url) | `AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8` (the bytes 0 to 31) |
+| Signing key (hex) | `5bd74fe236c5e37d1c08b7e0102484a5f2e89859455b2eb50202cf8c6c370a5d` |
+| Sealing key (hex) | `35e4100b9b1284b46daf0eb1247dbda988e5aa72401be5e9fa58b9cab054f510` |
+| Request | `GET /phone/v1/overview`, `X-Phone-Time: 1795713600`, `X-Phone-Nonce: oKGio6SlpqeoqaqrrK2urw` (the bytes 0xa0 to 0xaf), no body |
+| `X-Phone-Signature` | `VvoAq8gEgJxmLVd7cBEQrSpIaurHjXtisaLB6Dy0teo` |
+
+A sealed-envelope vector (a fixed AEAD nonce, a padded plaintext, its associated data and the
+resulting envelope and response signature) is still to be added. `cryptography` was not
+installed where v0.3 was written. SHE-1138 adds it to this table as its first step, before the
+listener, so that SHE-1139 can test its sealing without waiting for the Mac side.
+
+**What the app does with an answer it cannot check** (no signature, a wrong signature, or a seal
+that does not open):
+
+- It never shows its content, and takes nothing from it: no header (no `Retry-After`, no
+  `Content-Type`), and no status beyond "unchecked".
+- It shows: "The Mac's answer could not be checked. Another program may hold the Mac's port. Do
+  not send again until the Mac is checked." The owner checks with `just health` on the Mac.
+- After an unchecked answer to a send, it acts as after a timeout. It reads the thread before it
+  offers "send again", and it never resends by itself.
+- It computes a retry delay only from a checked body (`retry_after` in a 429's sealed error),
+  never from a header.
 
 **Known limits:**
 
 - The nonce cache is lost when the listener restarts. A request captured just before a restart
   could pass the nonce check for 60 seconds after it. It would still have to come from the phone's
   address, so this is accepted.
-- A squatter on the port can still refuse service: the app gets no answer, or an unsigned one.
+- A squatter on the port still learns that the app called the Mac: when, which of the three paths,
+  and the rough size of each body. It can refuse service. It cannot read, forge or replay. A
+  failed bind is shown to the owner ([Which process runs the listener](#which-process-runs-the-listener)),
+  so the squatter does not keep the port unnoticed.
 
 ### Where replies are read
 
-**On the app listener** (`GET /phone/v1/projects/{project}/thread`), as part of P1. The listener
-is no longer send-only.
+**On the app listener** (`POST /phone/v1/thread`), as part of P1. The listener is no longer
+send-only.
 
-- The thread holds the owner's own texts as well as the CoS's replies.
+- The thread holds the owner's own texts as well as the CoS's replies and tells.
 - On the viewer, anything holding the viewer's token could read them, and today a worker can
   steal that token (SHE-1100 B1, F2106).
-- On the listener, only the phone's address with the app key reads them.
+- On the listener, only the phone's address with the app key reads them, and the bodies are
+  sealed.
 
 ### Which process runs the listener
 
 **Decided in this contract (as AT P13 proposed, which AT D36 and D39 took up):** a separate
 process, from this repository's backend package. It is not the viewer's backend process.
 
-- **App and command:** its own FastAPI app (for example `session_viewer_backend.phone`), started
-  as `uvicorn … --host <the Mac's tailnet address> --port $VIEWER_PHONE_PORT --no-proxy-headers
-  --no-server-header`.
+- **App and sockets:** its own FastAPI app (for example `session_viewer_backend.phone`).
+  - It makes its two listening sockets itself: IPv4 on `VIEWER_PHONE_BIND`, and IPv6 on
+    `VIEWER_PHONE_BIND6` with `IPV6_V6ONLY` set.
+  - It serves them with `uvicorn.Server(config).serve(sockets=[…])`.
+  - The config turns off proxy headers and the server header, and bounds connections before
+    authentication (security review M5): at most 16 at once (`limit_concurrency`), 5 seconds
+    idle keep-alive (`timeout_keep_alive`), and 16 KiB of unparsed request head
+    (`h11_max_incomplete_event_size`). SHE-1138 checks these names against the installed uvicorn.
+- **Never `SO_REUSEPORT`** (security review S2). With it, a worker can bind the same address and
+  port while the listener runs, and take every connection (shown, T3). The sockets may set
+  `SO_REUSEADDR`, as uvicorn does; that lets no one bind the same address (shown, T2). No uvicorn
+  `reuse_port` option, no socket passed in from outside.
 - **Who starts it:** `scripts/run_viewer.sh`, beside Vite and the backend, so `just up`, `just down`
   and `just restart` start and stop it with the viewer.
-  - It starts only when `VIEWER_PHONE_BIND` (the Mac's tailnet address) and `VIEWER_PHONE_PEER`
-    (the phone's) are both set in `.env`.
-  - It refuses to start when `VIEWER_PHONE_BIND` is loopback, the wildcard address, or outside
-    Tailscale's address range.
-  - If it cannot bind (for example, Tailscale is not up yet), the failure goes to the log and the
-    viewer keeps running. `just health` reports the listener's state separately.
+  - It starts only when `VIEWER_PHONE_BIND`, `VIEWER_PHONE_BIND6`, `VIEWER_PHONE_PEER` and
+    `VIEWER_PHONE_PEER6` are all set in `.env`.
+  - It refuses to start when a bind address is loopback or the wildcard address, or is outside
+    Tailscale's address ranges (its IPv4 shared-address block and its IPv6 prefix).
+  - It also refuses to start when a pinned phone address is outside those ranges, or equals one of
+    the Mac's own bind addresses (security review M1). A local process connects with the Mac's
+    own tailnet address, so pinning it would let every local worker through the pin.
+- **A failed bind fails closed and is shown to the owner** (F2335):
+  - At start, the listener tries to bind both addresses for up to 30 seconds, once a second.
+    Then it exits with an error. It never serves one family without the other.
+  - It writes its state (`serving`, or `not serving` with why: the port is held, the address is
+    missing) to a file under the viewer's `data/`.
+  - `just up` and `just health` read that state. When the listener is configured but not
+    serving, they print a failure line saying another program may hold the port, and they exit
+    non-zero. They also list what listens on that port (`lsof -nP -iTCP:<port> -sTCP:LISTEN`, as
+    the justfile already does for the viewer's ports), so the owner knows what to stop. The viewer
+    itself keeps running (AT D38).
+  - **Its exit never stops the viewer.** Today `run_viewer.sh` stops both servers as soon as either
+    one exits. SHE-1138 supervises the listener apart from that loop, so a listener that gives up
+    (or crashes) leaves Vite and the backend running.
+  - When the listener exits later (a crash), `run_viewer.sh` does not restart it on its own, since
+    each restart is a window for a squatter. It shows the owner a macOS notification, "The phone
+    listener stopped: run just health", and `just health` fails until the owner restarts it.
 - **Why a separate process:**
   - The viewer's app (its trusted-host check, its write header, its transcript routes) stays as
     it is.
@@ -293,7 +418,8 @@ process, from this repository's backend package. It is not the viewer's backend 
   turn would not work.
 - **It inherits the backend's habits:** subprocesses run with no shell and no stdin, and every
   request value is one argument element (`deck.py`). Each subprocess has a 10-second timeout, and
-  its stderr goes to the log only.
+  its stderr goes to the log only. Subprocesses get an environment without any `LCS_*` variable
+  ([lcs through its GraphQL API](#lcs-through-its-graphql-api)).
 
 ## Threat model
 
@@ -303,13 +429,14 @@ process, from this repository's backend package. It is not the viewer's backend 
 |---|---|---|
 | Viewer, Vite on loopback (`VIEWER_PORT`) and backend on loopback (`VIEWER_API_PORT`) | Every local process, sandboxed workers included (F2072, F2093) | Today: only the trusted-host check, which any local client passes. After SHE-1100: the viewer's token. **The app does not use these ports.** |
 | Viewer through `tailscale serve --http=80` on the tailnet name | Every device on the owner's tailnet; local processes through loopback | The same as above |
-| **App listener**, the Mac's tailnet address, port 41732 | Every device on the owner's tailnet (unless the owner adds a Tailscale ACL); every local process through the Mac's own tailnet address (F2106); every app and web page on the phone | The phone's address pin, no `Origin`, the request signature |
+| **App listener**, the Mac's two tailnet addresses, port 41732 | Every device on the owner's tailnet (unless the owner adds a Tailscale ACL); every local process through the Mac's own tailnet addresses (F2106); every app and web page on the phone | The phone's address pin, no `Origin`, the request signature; sealed bodies; bounded connections before authentication |
 
 ### What each credential protects
 
 | Credential | Where it lives | What it protects | Who else can read it |
 |---|---|---|---|
-| **The app key** | The phone's keychain; the Mac's login keychain | Every read and send on the app listener, against anything that can send from the phone's address other than the app (other apps on the phone, web pages there). It also lets the app trust the Mac's answers (response signature). | Unsandboxed processes running as the owner on the Mac: managers and the CoS (AT P13's known limit). Workers' sandbox denies the keychain folder. Whether a worker can read the item through the `security` tool is **not checked**; the security pass must test it. |
+| **The app key** (and the signing and sealing keys derived from it) | The phone's keychain; the Mac's login keychain; the listener's memory | Every read and send on the app listener, against anything that can send from the phone's address other than the app (other apps on the phone, web pages there). The confidentiality of every body. The app's trust in the Mac's answers. | Unsandboxed processes running as the owner on the Mac: managers and the CoS (AT P13's known limit). Claude workers are refused the keychain: shown by security review T10 (`security` finds no keychain, and cannot add an item); hive denies the keychain folder to Claude and Codex workers (`hive/src/domain/options.rs`). Codex workers were not tested. |
+| **The owner's lcs API key** | The lcs CLI's settings in the owner's config folder; the listener's memory | Full owner access to lcs. The listener uses it only to read lcs items. | Every worker already holds it (F1263; security review T11), so the listener adds no exposure to workers. The listener keeps it out of its subprocesses, its logs, its errors and the app ([lcs through its GraphQL API](#lcs-through-its-graphql-api)). |
 | The viewer's token (SHE-1100) | In hive's owner-private folder (denied to workers) and in the owner's browsers | The viewer's API | Not used by the app under P1 |
 
 ### Attacks and their outcome
@@ -317,16 +444,30 @@ process, from this repository's backend package. It is not the viewer's backend 
 | Attacker | What it tries | Outcome |
 |---|---|---|
 | A local worker | Connects to the listener on loopback | Connection refused: nothing listens there |
-| A local worker | Connects to the Mac's own tailnet address and port 41732 | 403 `peer_refused`: its peer address is the Mac's, not the phone's |
-| Another tailnet device | Calls any endpoint | 403 `peer_refused` |
+| A local worker | Connects to the Mac's own tailnet address and port 41732 | 403 `peer_refused`: its peer address is the Mac's, not the phone's (shown, T7) |
+| A local worker | Binds the wildcard address on port 41732 while the listener runs | It gets only loopback traffic, which the listener never uses (shown, T1) |
+| A local worker | Binds the listener's exact address while it runs | "Address already in use", as long as the listener never sets `SO_REUSEPORT`, which the contract forbids (shown, T2 and T3) |
+| A local worker | Binds the IPv6 side of the port while the listener runs | The listener holds the Mac's IPv6 tailnet address too. A bind on that exact address fails, as for IPv4: inferred from T2, not shown on IPv6, and tested by SHE-1138. A wildcard `[::]` bind with reuse options gets no tailnet traffic, as T1 showed for IPv4. This closes T6 and M4. |
+| A worker that took port 41732 while the listener was down (a restart race, shown, T4) | Reads the app's requests; answers with made-up data | It sees when the app calls, which of the three paths, and the rough body sizes. It reads no text, no project and no item: bodies are sealed. It cannot replay (address pin, nonce, 60-second window), and its answers fail the app's check, which tells the owner not to resend. The listener's failed bind is shown to the owner (`just up` and `just health` fail), so the squatter does not keep the port unnoticed. |
+| Another tailnet device | Calls any endpoint | 403 `peer_refused`. WireGuard stops it from spoofing the phone's address (by design, not tested: T8). |
 | A web page in Safari on the phone (same address) | POST, or a cross-origin fetch | 403 `origin_refused` |
-| The same page | A plain navigation or `<img>` GET (no `Origin`) | 401 `signature_missing`. It also cannot read a cross-origin response: the listener sends no CORS headers. |
+| The same page | A plain navigation or `<img>` GET (no `Origin`) | 401 `signature_missing`, unsigned. It also cannot read a cross-origin response: the listener sends no CORS headers. |
 | Another app on the phone | Calls any endpoint | 401: it has no app key (the iOS keychain is per app) |
-| A worker that took port 41732 while the listener was down | Reads the app's requests; answers with made-up data | It gets no key and cannot replay (address pin, nonce, 60-second window). Its answers fail the app's response check. It can only deny service. |
 | Anyone | Replays a captured request | Refused: wrong address, or `nonce_reused`, or `time_skew` |
+| A local worker | Opens many connections before authentication | At most 16 at once, 5 seconds idle, 16 KiB of head. It can slow the phone, not starve the process of memory (M5, not tested) |
+| A worker | Files an lcs proposal or question with the owner as decider | **Not stopped: a known limit.** It shows on the owner's list as an lcs item. See [lcs items are not authenticated](#lcs-items-are-not-authenticated) (security review S3). |
+| The owner, by mistake | Runs `just phone-key` through an agent | Refused by the command (S5) |
+| A misconfiguration | The phone's pin set to the Mac's own address | The listener refuses to start (M1) |
 | The app itself, or a bug | Text over 4000 characters, a body over 32 KiB | 422 `text_invalid` / 413 `too_large`; nothing is stored |
 | A manager or the CoS (unsandboxed, the owner's user) | Reads the keychain item, or runs `hive cos send` itself | Not stopped: out of scope, as in AT P13 and AT D37 |
 | A worker | Reads the phone conversation through the viewer (the CoS's transcript) | Open until SHE-1100 (F2093); hence AT D37 item 3 |
+
+**Fixed at the source, outside this contract:** hive's worker sandbox sets
+`allowLocalBinding: true` (`hive/src/domain/options.rs`), so workers can bind the Mac's tailnet
+addresses at all. A rule refusing workers any bind except loopback would close the port squatting
+above (T4, T6) at its source. It is a follow-up for the daemon team (see
+[Notes for SHE-1138](#notes-for-she-1138-mac-side)). Whether Claude Code's sandbox can limit binds
+by address is not checked.
 
 The security pass of SHE-1138 runs every row it can, plus the new read endpoints' reach: they
 gather every project's owner room and lcs items, so their only door must be the listener.
@@ -336,29 +477,35 @@ gather every project's owner room and lcs items, so their only door must be the 
 - **Base URL:** `http://<the Mac's tailnet name>:<port>`, entered by the owner in the app's
   settings, e.g. `http://example-mac.tailnet.ts.net:41732`.
 - **Every request** carries the three `X-Phone-*` headers. A POST also carries
-  `Content-Type: application/json` (else 415 `not_json`).
-- **Every response** is `application/json; charset=utf-8`, with `Cache-Control: no-store`, and
-  with `X-Phone-Signature` on every response except a 403.
+  `Content-Type: application/json` (else 415 `not_json`), and its body is the sealed envelope.
+- **Every response** is `application/json; charset=utf-8`, with `Cache-Control: no-store`. It is
+  signed and sealed by the rule in [Signed and sealed messages](#signed-and-sealed-messages): every
+  response to a request from the phone's addresses with a well-formed nonce.
+- **The JSON in each endpoint section is the plaintext** inside the seal, for requests and
+  responses alike. On the wire, every body is `{"sealed": "…"}`.
 - **Times** are RFC 3339 UTC to the second: `2026-11-26T17:20:05Z`. Sources that give minutes
   (`hive room --json`, `deck list --json`) are normalized, with `:00` seconds.
 - **Text:** every string is plain text written by agents or by the owner. The app shows it as
   plain text: no Markdown, HTML or link detection, and no tappable URLs in v1.
-- **Errors** have one shape: `{"error": "<code>", "detail": "<one sentence a person can act on>"}`.
-  - `detail` never holds a key, an address, a path or message text.
-  - For `time_skew`, the body also has `"server_time"`.
+- **Errors** have one plaintext shape: `{"error": "<code>", "detail": "<one sentence a person can act on>"}`.
+  - `detail` is a fixed sentence chosen by the listener, never an exception's text. It never
+    holds a key, an address, a path, a server name or message text.
+  - For `time_skew`, the plaintext also has `"server_time"`. For `rate_limited`, it also has
+    `"retry_after"` (seconds).
 
 | Status | `error` | When |
 |---|---|---|
-| 400 | `bad_request` | A query value is malformed (e.g. `after=abc`) |
-| 401 | `signature_missing`, `signature_invalid`, `time_skew`, `nonce_reused` | See [Signed requests](#signed-requests-and-responses) |
+| 400 | `bad_request` | A value is malformed (e.g. `"after": "abc"`) |
+| 400 | `seal_invalid` | A POST's seal does not open, or its plaintext is not the endpoint's JSON |
+| 401 | `signature_missing`, `signature_invalid`, `time_skew`, `nonce_reused` | See [Signed and sealed messages](#signed-and-sealed-messages) |
 | 403 | `peer_refused`, `origin_refused` | See [The app listener](#the-app-listener) |
 | 404 | `not_found`, `unknown_project` | Any other path; a project `hive projects` does not list |
 | 409 | `no_cos` | A send to a project with no recorded CoS |
-| 413 | `too_large` | A body over 32 KiB |
+| 413 | `too_large` | A body over 32 KiB as sent |
 | 415 | `not_json` | A POST without `Content-Type: application/json` |
 | 422 | `text_invalid` | Text blank after trimming, over 4000 characters or 16 KiB, not a string, or extra fields |
-| 429 | `rate_limited` | Over a limit below; a `Retry-After` header gives the seconds to wait |
-| 502 | `source_failed` | `hive`, `deck`, `claude` or `lcs` failed, timed out (10 s), or printed an unexpected shape, for a part the endpoint cannot do without |
+| 429 | `rate_limited` | Over a limit below; the sealed `retry_after` gives the seconds to wait |
+| 502 | `source_failed` | `hive`, `deck`, `claude` or lcs failed, timed out (10 s), or answered an unexpected shape, for a part the endpoint cannot do without |
 | 503 | `not_configured` | The app key is missing from the Mac's keychain |
 
 - **Rate limits** (per listener, since there is one client), counted only on requests that pass
@@ -367,12 +514,13 @@ gather every project's owner room and lcs items, so their only door must be the 
   - 10 sends a minute.
 
   Before those checks, refusals cost nothing to compute, and they are logged at most once a
-  minute per peer address.
+  minute per peer address. Connections before authentication are bounded (see
+  [Which process runs the listener](#which-process-runs-the-listener)).
 - **Logging:** the listener logs time, method, path, status and duration. It logs the peer address
-  only for 403. It never logs headers, bodies or text.
+  only for 403. It never logs headers, bodies, plaintext or text.
 - **Versioning:** the path carries the major version (`/phone/v1/`). New fields may appear in v1
-  responses, and the app ignores fields it does not know. A removed or changed field means
-  `/phone/v2/`.
+  plaintexts, and the app ignores fields it does not know. A removed or changed field, or a change
+  to the message format, means `/phone/v2/`.
 
 ## GET /phone/v1/overview
 
@@ -389,7 +537,7 @@ X-Phone-Nonce: 3hT0yQe9W1aZk7LmNc2v_A
 X-Phone-Signature: 0b7cQ8m3...
 ```
 
-**Response 200:**
+**Response 200** (the plaintext inside the seal):
 
 ```json
 {
@@ -402,7 +550,8 @@ X-Phone-Signature: 0b7cQ8m3...
       "title": "Billing cleanup waits on a permission prompt",
       "detail": "Answer it at the Mac.",
       "since": "2026-11-26T17:12:00Z",
-      "ref": "session 5f0c2a9e"
+      "ref": "session 5f0c2a9e",
+      "filed_by": null
     },
     {
       "id": "cos:lantern:6911",
@@ -411,7 +560,8 @@ X-Phone-Signature: 0b7cQ8m3...
       "title": "Release 2.4 is ready. Only you can push it to the public repository.",
       "detail": "Release 2.4 is ready. Only you can push it to the public repository. Tests are green and the changelog is drafted. Answer here with go, or wait.",
       "since": "2026-11-26T12:05:00Z",
-      "ref": "lantern CoS #6911"
+      "ref": "lantern CoS #6911",
+      "filed_by": null
     },
     {
       "id": "lcs:SHE-2041:Q2",
@@ -420,7 +570,8 @@ X-Phone-Signature: 0b7cQ8m3...
       "title": "Keep the old PDF library, or switch?",
       "detail": "Needed by SHE-2044.",
       "since": "2026-11-26T09:41:12Z",
-      "ref": "SHE-2041 Q2"
+      "ref": "SHE-2041 Q2",
+      "filed_by": "Claude"
     },
     {
       "id": "lcs:ZZ:P7",
@@ -429,7 +580,8 @@ X-Phone-Signature: 0b7cQ8m3...
       "title": "One retry policy for every exporter",
       "detail": "",
       "since": "2026-11-25T16:02:47Z",
-      "ref": "ZZ P7"
+      "ref": "ZZ P7",
+      "filed_by": null
     }
   ],
   "projects": [
@@ -496,6 +648,10 @@ X-Phone-Signature: 0b7cQ8m3...
     Items with `null` come after the timed ones of their kind.
   - **`ref`:** a short handle the owner can quote to the CoS ("about SHE-2041 Q2"). The app shows
     it as text.
+  - **`filed_by`:** for an lcs item, the agent name lcs recorded with it (its `botActor`), or
+    `null` when none was given; `null` for the other kinds. It is self-declared and not
+    authenticated: the app shows it as "filed by <name> (not checked)", and labels every lcs item
+    as one any agent could have filed ([lcs items are not authenticated](#lcs-items-are-not-authenticated)).
 - **`projects[]`:** every project `hive projects` lists. Projects with `needs > 0` come first,
   then by the newest of `report.at` and `running[].since`, latest first.
   - **`messageable`:** the project has a recorded CoS ([sources](#where-each-part-of-the-overview-comes-from)).
@@ -526,24 +682,35 @@ X-Phone-Signature: 0b7cQ8m3...
 - The app refreshes when a screen opens and on pull-to-refresh. It polls no more than once every
   60 seconds while in the foreground, and never in the background (push is SHE-1141).
 
-## GET /phone/v1/projects/{project}/thread
+## POST /phone/v1/thread
 
 The project's phone conversation, as `hive cos thread <project> --json` gives it: the owner's
 messages, the CoS's replies, and the CoS's tells (SHE-1127 D2). Reading it marks nothing read. The
-CoS's own `hive cos inbox` is what marks.
+CoS's own `hive cos inbox` is what marks. It is a POST so that the project's name travels sealed,
+never in the path.
 
-**Request:**
+**Request** (the plaintext inside the seal):
+
+```http
+POST /phone/v1/thread HTTP/1.1
+Content-Type: application/json
+X-Phone-Time: 1795713630
+X-Phone-Nonce: Vx8kQ2mN5bT0pL7cR3sA_w
+X-Phone-Signature: Zr4Tq1...
+
+{"sealed": "…"}
+```
+
+```json
+{"project": "deck", "after": 12}
+```
 
 - **`project`:** a name `hive projects` lists, else 404 `unknown_project`. It is checked against
   that list before it reaches any command.
-- **`after`** (optional): a message id, digits only, 1 to 18 digits. Only messages numbered above
-  it are returned.
+- **`after`:** a message id (an integer from 1 to 999999999999999999), or `null`. Only messages
+  numbered above it are returned. Other fields are 400 `bad_request`.
 
-```http
-GET /phone/v1/projects/deck/thread?after=12 HTTP/1.1
-```
-
-**Response 200:**
+**Response 200** (the plaintext inside the seal):
 
 ```json
 {
@@ -564,19 +731,20 @@ GET /phone/v1/projects/deck/thread?after=12 HTTP/1.1
     `answers: null` is a tell. The app shows tells and replies in the same thread; it may mark a
     tell as "from the CoS, for you".
   - `text`: 1 to 4000 characters.
-- **`truncated`:** without `after`, at most the newest 200 messages are returned, and `truncated`
-  says whether older ones exist. With `after`, at most 200 messages above it are returned, and
-  `truncated: true` means: call again with the last id. Older history beyond 200 is not reachable
-  in v1.
+- **`truncated`:** with `after` null, at most the newest 200 messages are returned, and
+  `truncated` says whether older ones exist. With `after`, at most 200 messages above it are
+  returned, and `truncated: true` means: call again with the last id. Older history beyond 200 is
+  not reachable in v1.
 - An empty `messages` is a normal answer.
 
-**Errors:** 400 `bad_request` (a bad `after`), 404 `unknown_project`, 502 `source_failed`, plus the
-common ones. Asking for a project without a CoS is allowed: its thread may hold older messages.
+**Errors:** 400 `bad_request` (a bad `after` or an extra field), 400 `seal_invalid`, 404
+`unknown_project`, 502 `source_failed`, plus the common ones. Asking for a project without a CoS
+is allowed: its thread may hold older messages.
 
 **Limits:** the common rate limits. The app polls an open conversation at most every 10 seconds,
 with `after` set to the last id it has.
 
-## POST /phone/v1/projects/{project}/messages
+## POST /phone/v1/send
 
 Stores the owner's message for the project's CoS with `hive cos send <project>`, the text on
 stdin. The text is never typed into a pane (AT D36). The daemon then gives the CoS its usual
@@ -585,22 +753,30 @@ notice with no text in it.
 **Request:**
 
 ```http
-POST /phone/v1/projects/deck/messages HTTP/1.1
+POST /phone/v1/send HTTP/1.1
 Content-Type: application/json
 X-Phone-Time: 1795713660
 X-Phone-Nonce: Rk2pW8xYc0Qm4Vb6Ns1t_g
 X-Phone-Signature: Hq9Lr2...
 
-{"text": "Pause the contract until I answer Q1."}
+{"sealed": "…"}
 ```
 
-- **The body** is a JSON object with exactly one field, `text`, and at most 32 KiB.
+The plaintext inside the seal:
+
+```json
+{"project": "deck", "text": "Pause the contract until I answer Q1."}
+```
+
+- **The body as sent** (the envelope) is at most 32 KiB.
+- **The plaintext** is a JSON object with exactly two fields, `project` and `text`.
+- **`project`:** as for the thread.
 - **`text`** is a string, 1 to 4000 characters once trimmed (hive's `PhoneText`), and at most
   16 KiB in UTF-8 once trimmed (hive's stdin cap). The listener checks both before calling hive,
   so a text that is short enough but over 16 KiB (many 4-byte characters) is 422 `text_invalid`,
   not a 502. It passes the trimmed text on stdin.
 
-**Response 201:**
+**Response 201** (the plaintext inside the seal):
 
 ```json
 {"id": 15, "project": "deck"}
@@ -609,24 +785,26 @@ X-Phone-Signature: Hq9Lr2...
 - `id` is the stored message's id, as it appears in the thread. The app then reads the thread
   with `after` set to the last id it had, to show the stored message with its time.
 - The 201 is the acknowledgement that the Mac stored the message (SHE-1127 D1 item 6). The app
-  shows "received" on it. Whether the CoS has read it yet is not exposed in v1.
+  shows "received" on it only once the answer is checked. Whether the CoS has read it yet is not
+  exposed in v1.
 
 **Errors:**
 
-- 404 `unknown_project`.
+- 400 `seal_invalid`; 404 `unknown_project`.
 - 409 `no_cos`: the project has no recorded CoS. `hive cos send` would store the message all the
   same, so the listener refuses before calling it.
 - 413 `too_large`; 415 `not_json`.
-- 422 `text_invalid`: blank, over 4000 characters, not a string, or other fields present.
+- 422 `text_invalid`: blank, over 4000 characters or 16 KiB, not a string, or other fields
+  present.
 - 429 `rate_limited`: over 10 sends a minute.
 - 502 `source_failed`: `hive cos send` failed. Nothing was stored, or the listener cannot tell.
 
 **Retries:** the listener does not deduplicate.
 
-- On a timeout or a 502, the app first reads the thread (`after` set to its last id) and looks
-  for its text from the owner.
-- It offers "send again" only when the text is not there.
-- A retry is a new request, with a new nonce.
+- On a timeout, a 502 or an answer it cannot check, the app first reads the thread (`after` set to
+  its last id) and looks for its text from the owner.
+- It offers "send again" only when the text is not there, and never resends by itself.
+- A retry is a new request, with a new nonce and a new seal.
 
 ## Where each part of the overview comes from
 
@@ -678,29 +856,36 @@ issue: the newest run wins.
 
 Programs read lcs through the server's GraphQL API, which answers JSON. The CLI prints text only,
 and LCS D25 keeps it that way: no `--json` is asked for, and the CLI's text is not parsed (F2131).
-These types are from `schema/lcs.graphql` in the lcs repository (as F2134 read it):
+The names below are from `schema/lcs.graphql` in the lcs repository (F2134, and the deck
+manager's check of 2026-11-26).
 
-- `viewer { id }`: the owner's user id, asked once when the listener starts. It is the user of the
-  key the listener uses.
-- `designItems(filter: DesignItemFilter, first: Int, after: String): DesignItemConnection!`, with
-  `DesignItemFilter { deciderId, status, kind, owner, due }`. The listener sets
-  `deciderId` to the owner's id and `status: open`. Only proposals and questions can be open.
+- **The call:** `POST /graphql` on the lcs server, with a JSON body `{"query": …, "variables": …}`
+  and the raw API key as the whole `Authorization` header (no `Bearer`).
+- **`viewer { id }`:** the owner's user id, asked once when the listener starts. It is the user of
+  the key the listener uses.
+- **`designItems(filter: DesignItemFilter, first: Int, after: String): DesignItemConnection!`**,
+  with `DesignItemFilter { deciderId, status, kind, owner, due }`. The listener sets `deciderId`
+  to the owner's id and `status: open`. Only proposals and questions can be open.
 - Every item (the `DesignItem` interface) has `kind`, `reference` (`SHE-2041 Q2`), `title`,
-  `createdAt`, `updatedAt`, `issue`, `project` and `url`. `Proposal` and `Question` also have
-  `decider`, `neededBy` (an issue) and `decideBy` (a date).
-- The mapping:
+  `createdAt`, `updatedAt`, `issue`, `project`, `url` and `botActor` (the agent that recorded it,
+  when one declared itself). `Proposal` and `Question` also have `decider`, `neededBy` (an
+  issue) and `decideBy` (a date). An `Issue` has `identifier` (`SHE-2044`).
+- **The mapping:**
   - `id` is `lcs:<owner>:<kind letter><number>`, from `reference`;
   - `ref` is `reference`;
   - `title` is `title`;
   - `since` is `createdAt`, to the second;
-  - `detail` is `Needed by <the neededBy issue's key>` and/or `Decide by <decideBy>`, else empty.
+  - `detail` is `Needed by <neededBy.identifier>` and/or `Decide by <decideBy>`, else empty;
+  - `filed_by` is `botActor`'s name, or `null`.
 
   `url` is never sent to the app: it names the lcs server.
-- **Paging:** `first: 50`, then `after` the connection's end cursor until there is no next page.
-  The listener stops at 250 items and adds a warning.
+- **Paging:** `first: 50`, then `after` the connection's `pageInfo.endCursor` while
+  `pageInfo.hasNextPage` is true. The listener stops at 250 items and adds a warning.
+- **Sub-issues** (for [lcs items to projects](#lcs-items-to-hive-projects)): `Issue` has no
+  children field. The listener reads them with `issues(filter: {parent: …})`, naming the parent
+  issue in `IssueFilter`'s `parent` field.
 
-A sketch of the query (SHE-1138 checks the field names it does not see above against the schema,
-for example the paging and issue-key fields):
+The query:
 
 ```graphql
 query OwnerItems($decider: String!, $after: String) {
@@ -710,6 +895,7 @@ query OwnerItems($decider: String!, $after: String) {
       reference
       title
       createdAt
+      botActor { name }
       ... on Proposal { decideBy neededBy { identifier } }
       ... on Question { decideBy neededBy { identifier } }
     }
@@ -718,11 +904,50 @@ query OwnerItems($decider: String!, $after: String) {
 }
 ```
 
-- **Where its address and key come from:** the same settings file the `lcs` CLI reads in the
-  owner's config folder (its server address and API key). The listener reads it at start, keeps
-  the key in memory, and never logs it, sends it to the app, or puts it in an error.
+`botActor { name }` is the one field name above that was not checked against the schema (the
+`ActorBot` type's fields were not read). SHE-1138 checks it.
+
+**How the listener holds the lcs key** (security review S4):
+
+- **Where it comes from:** the same settings as the `lcs` CLI, read once at start. An `LCS_*`
+  variable in the listener's environment wins over the settings file, as it does for the CLI.
+- **Only over HTTPS:** the key goes only to an `https://` server address. With any other address,
+  the listener sends nothing to lcs, leaves lcs items out, and adds a warning.
+- **Never anywhere else:** it is kept in memory only. It is never logged, sent to the app, put in
+  an error, or passed on. Subprocesses (`hive`, `deck`, `claude agents`) get an environment
+  without any `LCS_*` variable, and the key never appears in any argument.
+- **Fixed sentences only:** `warnings[]` and every error's `detail` are fixed sentences chosen by
+  the listener, never an exception's text. An HTTP client's exception names the URL, and so the
+  lcs server.
+- **A read-only key:** SHE-1138 asks for a read-only lcs key, if lcs can issue one (not checked).
 - **Failure:** a timeout (10 s), an HTTP error or a GraphQL `errors` array leaves the lcs items out
   and adds a warning. The rest of the overview still answers.
+
+### lcs items are not authenticated
+
+**Known limit** (security review S3, T12).
+
+- Every hive worker holds the owner's lcs key (F1263). So any worker can file a proposal or
+  question with the owner as decider, and choose its title. That item shows on the owner's list
+  as a `decision` or `question`.
+- This reopens, for lcs, the path that SHE-1127 D2 closed for owner rooms: an agent's question
+  reaching the owner without its CoS. It also gives a worker a trusted-looking place for a
+  misleading text, such as "answer go to lantern's CoS".
+- lcs cannot tell a worker from the CoS: every agent uses the owner's account, and the agent name
+  (`botActor`) is whatever the caller declares.
+
+**What the contract does about it:**
+
+- Each lcs item carries `filed_by`, the declared agent name. The app shows it as "filed by
+  <name> (not checked)".
+- The app labels lcs items as items any agent could have filed, apart from CoS tells and
+  prompts.
+- The app offers no action on an lcs item. There are no approve or answer buttons, no links, and
+  nothing is sent on a tap. The owner decides in lcs or with their CoS.
+- The owner decides Q1 with this limit stated ([Q1](#she-1137-q1-where-what-needs-the-owner-comes-from-the-owner-decides)).
+
+**The real fix** is outside this contract: agent-scoped lcs keys, so that a worker's key cannot
+file items as the owner's agent or with the owner as decider (SHE-1105 P4).
 
 ## Sessions waiting on a permission prompt (open point 2, settled)
 
@@ -801,14 +1026,18 @@ CoS tells the owner.
 - **What it needs built:** SHE-1127 D2's `hive cos tell` and its sender column (the daemon team,
   for the relay too). On the Mac, SHE-1138 reads threads, lcs and `claude agents`. It needs no
   mark on `hive post` and no model.
-- **Cost per refresh:** no model call and no money. A few subprocesses in parallel (one
-  `hive cos thread` per project with a CoS, `lcs`, `claude agents`, `deck`), within the 15-second
-  build cache.
+- **Cost per refresh:** no model call and no money. A few subprocesses and calls in parallel (one
+  `hive cos thread` per project with a CoS, lcs's GraphQL API, `claude agents`, `deck`), within the
+  15-second build cache.
 - **Failure mode:** something reaches the owner only if a CoS tells them, or it is an lcs item or
   a prompt. A CoS that forgets to tell leaves it off the list. That is the CoS's job under AT D17,
   and `roles/cos.md` gains the rule (SHE-1127 D2 item 5). A tell settled outside the phone stays
   on the list until the owner's next message to that CoS ([known limit](#cos-tells-on-the-owners-list)).
   If D2 is not installed yet, the list has only lcs items and prompts.
+- **lcs items are not authenticated:** any worker holds the owner's lcs key and can file an item
+  with the owner as decider. The app shows who it was filed by (self-declared) and offers no
+  action on it. The real fix is agent-scoped lcs keys (SHE-1105 P4); see
+  [lcs items are not authenticated](#lcs-items-are-not-authenticated).
 
 ### Rejected alternatives
 
@@ -847,10 +1076,14 @@ that both sides can build.
 - **P2. Replies are read on the app listener, not on the viewer.** This is a consequence of P1,
   listed apart because SHE-1137 asks for it apart. It amends the same decisions as P1.
 
-**Settled here** (within the decisions already made; the security review may still change them):
+**Settled here** (within the decisions already made, and reviewed by security run 1289):
 
 - **Replay:** signed requests (HMAC-SHA256, a 60-second window, a 120-second nonce cache), and
   signed responses. This is within AT D39's "its own credential".
+- **Sealed bodies:** ChaCha20-Poly1305 under a key derived from the app key with HKDF, with the
+  `cryptography` package as a new dependency on the Mac (F2335, the deck manager's decision on the
+  security review).
+- **A failed bind fails closed** and is shown to the owner (F2335).
 - **The app key** is stored in the Mac's login keychain, not as a hash, because signatures need
   the key (within SHE-1138's "hash or keychain").
 - **The listener's process:** a separate uvicorn process from this repository, started by
@@ -885,10 +1118,32 @@ decision. Until then, this contract describes that option.
 - **The build cache** (15 seconds) and the rate limits are in memory. A restart clears them.
 - **The trusted-host check:** the listener's own app does not use the viewer's trusted-host list.
   The address pin replaces it.
+- **A new dependency:** `cryptography` (HKDF and ChaCha20-Poly1305), in the backend's manifest and
+  lock file. It is scanned (osv-scanner) like any new dependency (F2335).
+- **Configuration:** `VIEWER_PHONE_BIND`, `VIEWER_PHONE_BIND6`, `VIEWER_PHONE_PEER`,
+  `VIEWER_PHONE_PEER6` and `VIEWER_PHONE_PORT` in `.env` (gitignored), with `.env.example`
+  showing the names only, never real addresses.
+- **A follow-up for the daemon team, not SHE-1138's scope:** hive's worker sandbox sets
+  `allowLocalBinding: true` (`hive/src/domain/options.rs`), which lets workers bind the Mac's
+  tailnet addresses. Refusing workers every bind except loopback would close port squatting at
+  its source (security review B1, "alternatives"). Whether Claude Code's sandbox can limit binds
+  by address is not checked.
 - **Tests:**
   - the peer, `Origin` and signature checks in that order;
   - a stale time and a reused nonce;
-  - response signatures;
+  - response signatures, and which responses are signed and sealed (M2);
+  - seals: round trip; a body moved to another
+    request (wrong associated data) is refused; padding to 256 bytes;
+  - after the listener starts, a second bind on each of its two addresses, with and without
+    `SO_REUSEADDR` and `SO_REUSEPORT`, fails (S2);
+  - a held port: the listener exits after its retries, `just health` fails and names what holds
+    the port, and Vite and the backend keep running (fail closed, AT D38);
+  - the configuration checks: a pin equal to a bind address, or outside Tailscale's ranges, is
+    refused (M1);
+  - `just phone-key` refuses without a terminal, and under `CLAUDECODE` or `HIVE_RUN_ID` (S5);
+  - the test vector above, and the sealed-envelope vector SHE-1138 adds to it;
+  - the lcs key absent from subprocesses' environment; `warnings[]` and `detail` fixed sentences;
+    no lcs call to a non-HTTPS address (S4);
   - 413, 415 and 422 bodies;
   - each source failing alone (a warning, not a 502);
   - a tell on the list until the owner's next message in that thread; replies never on the list;
@@ -901,20 +1156,30 @@ decision. Until then, this contract describes that option.
 
 - **Settings:** the host (e.g. `example-mac.tailnet.ts.net`), the port (default 41732) and the
   app key. Only the key is secret, and it lives in the keychain.
-- **IPv4:** the listener binds only the Mac's IPv4 tailnet address, and a connection to the
-  name's IPv6 address is refused. URLSession's address racing (Happy Eyeballs) should then use
-  the IPv4 address (not checked). SHE-1139 checks it in the simulator against a stand-in, and the
-  end-to-end test (SHE-1140) on the phone.
-- **Signing:** with CryptoKit (`HMAC<SHA256>`, `SHA256`). The app checks every response's
-  signature before it decodes the body.
-- **Fixtures:** until SHE-1138 is live, use this file's example responses as fixtures.
+- **Both address families:** the listener serves the Mac's IPv4 and IPv6 tailnet addresses, so
+  URLSession may use either.
+- **Signing and sealing:** with CryptoKit:
+  - `HKDF<SHA256>` derives the signing and sealing keys from the app key;
+  - `HMAC<SHA256>` and `SHA256` sign;
+  - `ChaChaPoly` seals and opens (its `combined` form is the envelope's layout).
+
+  The app checks every response's signature and opens its seal before it reads anything from it.
+- **An answer it cannot check:** follow [What the app does with an answer it cannot check](#signed-and-sealed-messages).
+  Show the warning, take no header, never resend by itself, and read the thread first after a
+  send.
+- **Fixtures:** until SHE-1138 is live, use this file's example plaintexts as fixtures. The
+  signature code is tested against the [test vector](#signed-and-sealed-messages), and the seal
+  code against the sealed-envelope vector once SHE-1138 adds it.
 - **AT D53:**
   - A project with `needs == 0` is one line, built on the phone from its fields. For example:
     `meadow: 2 runs working, nothing for you`, or `meadow: nothing running, nothing for you`.
   - A project with `needs > 0` gets a card, with its report line and its items.
 - **Messaging:** the "write to the CoS" action appears only where `messageable` is true.
-- **Errors:**
+- **Errors** (from checked answers only):
   - `time_skew`: tell the owner the phone's clock is off.
-  - `peer_refused`: tell the owner this device is not the one the Mac expects.
   - `signature_invalid`: tell the owner to check the app key.
+  - A 403 (`peer_refused`, `origin_refused`) is never signed, so it is an unchecked answer: tell
+    the owner that the Mac refused this device, or that another program may hold the port.
+- **lcs items:** show `filed_by` as "filed by <name> (not checked)", mark the item as one any
+  agent could file, and offer no action on it ([lcs items are not authenticated](#lcs-items-are-not-authenticated)).
 - **Plain text everywhere:** no links, Markdown or HTML from any field.
