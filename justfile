@@ -49,6 +49,10 @@ setup:
         npm --prefix frontend ci --silent
     fi
 
+# Make the iPhone app's key and store it in the login keychain (docs/phone-api.md). In a plain terminal only, never through an agent.
+phone-key:
+    @uv run --project backend --frozen python -m session_viewer_backend.phone.key
+
 # Build the frontend into frontend/dist.
 build:
     @npm --prefix frontend run build
