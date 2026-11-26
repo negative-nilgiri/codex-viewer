@@ -530,9 +530,11 @@ GUARDED_REQUESTS = [
         [(b"Authorization", f"Basic {TOKEN}".encode())],
         [(b"Authorization", b"Bearer")],
         [(b"Authorization", TOKEN.encode())],
-        [(b"Cookie", b"viewer_token=wrong")],
+        [(b"Cookie", b"__Host-viewer_token=wrong")],
         [(b"Cookie", f"other_token={TOKEN}".encode())],
-        [(b"Cookie", b"viewer_token=\xc3\xa9")],
+        [(b"Cookie", b"__Host-viewer_token=\xc3\xa9")],
+        # The old cookie name, which a browser also sent to every 127.0.0.1 port.
+        [(b"Cookie", f"viewer_token={TOKEN}".encode())],
         [(b"Host", b"attacker.example")],
     ],
 )
@@ -550,8 +552,8 @@ def test_every_request_without_the_token_gets_an_empty_401(tmp_path, credentials
     [
         {"Authorization": f"Bearer {TOKEN}"},
         {"Authorization": f"bearer  {TOKEN}"},
-        {"Cookie": f"viewer_token={TOKEN}"},
-        {"Cookie": f"theme=dark; viewer_token={TOKEN}"},
+        {"Cookie": f"__Host-viewer_token={TOKEN}"},
+        {"Cookie": f"theme=dark; __Host-viewer_token={TOKEN}"},
     ],
 )
 def test_the_token_as_a_bearer_header_or_a_cookie_is_accepted(tmp_path, credentials):

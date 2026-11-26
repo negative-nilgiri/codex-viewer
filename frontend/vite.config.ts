@@ -18,8 +18,9 @@ const headers = {
   ...referrerPolicy,
 }
 
-// The backend checks the same cookie and Bearer header (backend api.py, TOKEN_COOKIE).
-const tokenCookie = 'viewer_token'
+// The backend checks the same cookie and Bearer header (backend api.py, TOKEN_COOKIE). __Host- makes
+// the browser keep it only if it is Secure, has Path=/ and no Domain (SHE-1100 D1).
+const tokenCookie = '__Host-viewer_token'
 const tokenPath = '/token'
 // Chrome caps a cookie's lifetime at 400 days.
 const tokenCookieSeconds = 400 * 24 * 60 * 60
@@ -32,11 +33,7 @@ const tokenPageHeaders = {
   'Content-Type': 'text/html; charset=utf-8',
 }
 
-// The field is type="text" masked by CSS (-webkit-text-security), not type="password": Chrome offers
-// to save a password field in its password manager, which may sync the token to a Google account.
-// autocomplete="off" and the data-* attributes (1Password, LastPass) are hints a browser or an
-// extension may still ignore, so a browser may still offer to remember the value.
-function tokenPage(message: string) {
+function tokenPage(content: string) {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -45,25 +42,52 @@ function tokenPage(message: string) {
 <title>Sessions viewer token</title>
 <style>
 body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f8f7f4; color: #27272a; font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-form { display: grid; gap: 0.75rem; width: min(24rem, calc(100vw - 2rem)); padding: 1.5rem; background: #fff; border: 1px solid #deddd8; border-radius: 0.5rem; }
+form, main { display: grid; gap: 0.75rem; width: min(24rem, calc(100vw - 2rem)); padding: 1.5rem; background: #fff; border: 1px solid #deddd8; border-radius: 0.5rem; }
 h1 { margin: 0; font-size: 1.1rem; color: #111113; }
 input, button { font: inherit; padding: 0.5rem 0.65rem; border-radius: 0.35rem; }
 input { border: 1px solid #b8b7b1; -webkit-text-security: disc; }
 button { border: 1px solid #6f4bd8; background: #6f4bd8; color: #fff; }
-p { margin: 0; color: #9f1c1c; }
+p { margin: 0; }
+[role="alert"] { color: #9f1c1c; }
 </style>
 </head>
 <body>
-<form method="post" action="${tokenPath}">
+${content}
+</body>
+</html>
+`
+}
+
+// The field is type="text" masked by CSS (-webkit-text-security), not type="password": Chrome offers
+// to save a password field in its password manager, which may sync the token to a Google account.
+// autocomplete="off" and the data-* attributes (1Password, LastPass) are hints a browser or an
+// extension may still ignore, so a browser may still offer to remember the value.
+function tokenForm(message: string) {
+  return tokenPage(`<form method="post" action="${tokenPath}">
 <h1>Sessions viewer</h1>
 <label for="token">Access token</label>
 <input id="token" name="token" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true" required autofocus>
 ${message ? `<p role="alert">${message}</p>` : ''}
 <button type="submit">Open the viewer</button>
-</form>
-</body>
-</html>
-`
+</form>`)
+}
+
+// No form, so the token is never typed into a page that cannot keep it safe.
+const refusalPage = tokenPage(`<main>
+<h1>Sessions viewer</h1>
+<p role="alert">The token is only taken at the viewer’s HTTPS address: open https://&lt;this Mac’s name&gt;.ts.net/token.</p>
+<p>A cookie set at this address would also be sent to any other server on this host.</p>
+</main>`)
+
+// The cookie is set only for a request tailscale serve proxied from https://<name>.ts.net: serve
+// passes the browser's Host and adds X-Forwarded-Proto: https. A browser cannot set either on a
+// navigation or a form post, and a client that forges them must already hold the token. Browsers
+// keep a Secure cookie from http://127.0.0.1 or localhost (secure contexts) and send a cookie to
+// every port of its host, so at those addresses, or at the tailnet IP, a server a worker binds
+// there would receive it (F2105, F2106).
+function viaTailnetHttps(request: IncomingMessage) {
+  const host = URL.parse(`http://${request.headers.host ?? ''}`)?.hostname ?? ''
+  return /^([a-z0-9-]+\.)+ts\.net$/.test(host) && request.headers['x-forwarded-proto'] === 'https'
 }
 
 function sameToken(given: string, token: string) {
@@ -99,9 +123,14 @@ async function readForm(request: IncomingMessage) {
 // The only page served without the token. It never calls next(), so no other route is reachable
 // through it. The token comes in a POST body, so no URL, history entry or log line holds it.
 async function tokenEntry(request: IncomingMessage, response: ServerResponse, token: string) {
+  if (!viaTailnetHttps(request)) {
+    response.writeHead(403, tokenPageHeaders)
+    response.end(request.method === 'HEAD' ? undefined : refusalPage)
+    return
+  }
   if (request.method !== 'POST') {
     response.writeHead(200, tokenPageHeaders)
-    response.end(request.method === 'HEAD' ? undefined : tokenPage(''))
+    response.end(request.method === 'HEAD' ? undefined : tokenForm(''))
     return
   }
   const form = await readForm(request)
@@ -112,15 +141,12 @@ async function tokenEntry(request: IncomingMessage, response: ServerResponse, to
   }
   if (!sameToken(form.get('token')?.trim() ?? '', token)) {
     response.writeHead(401, tokenPageHeaders)
-    response.end(tokenPage('That token is not the viewer’s.'))
+    response.end(tokenForm('That token is not the viewer’s.'))
     return
   }
-  // Secure only over HTTPS: 127.0.0.1 and tailscale serve --http=80 are plain HTTP, where a
-  // browser drops a Secure cookie.
-  const https = 'encrypted' in request.socket || request.headers['x-forwarded-proto'] === 'https'
   response.writeHead(303, {
     Location: '/',
-    'Set-Cookie': `${tokenCookie}=${token}; Path=/; Max-Age=${tokenCookieSeconds}; HttpOnly; SameSite=Strict${https ? '; Secure' : ''}`,
+    'Set-Cookie': `${tokenCookie}=${token}; Path=/; Max-Age=${tokenCookieSeconds}; HttpOnly; SameSite=Strict; Secure`,
     'Cache-Control': 'no-store',
   })
   response.end()

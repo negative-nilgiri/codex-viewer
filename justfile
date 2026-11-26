@@ -134,13 +134,14 @@ restart: down up
 logs:
     @tail -n 100 -f data/viewer.log
 
-# Open the viewer in the default browser.
+# Open the viewer at its tailnet HTTPS address (see tailscale-serve) in the default browser.
 open:
-    open "http://127.0.0.1:$VIEWER_PORT"
+    open "https://$(tailscale status --json | jq -r '.Self.DNSName | rtrimstr(".")')"
 
-# Serve the running viewer to the tailnet over plain HTTP (the tailnet has no HTTPS certificates).
+# Serve the running viewer at https://<this Mac's name>.ts.net, the only address whose token page
+# sets the cookie (SHE-1100). Needs the tailnet's HTTPS certificates, which publish the Mac's name.
 tailscale-serve: health
-    @tailscale serve --bg --http=80 "$VIEWER_PORT"
+    @tailscale serve --bg --https=443 "$VIEWER_PORT"
 
 # Check the HTTP health endpoint.
 [no-exit-message]

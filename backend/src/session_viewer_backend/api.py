@@ -93,8 +93,10 @@ class AnnotationNoteInput(BaseModel):
 
 
 WRITE_HEADER = "X-Viewer-Write"
-# Set by the token page that vite.config.ts serves; the Vite proxy forwards it.
-TOKEN_COOKIE = "viewer_token"
+# Set by the token page that vite.config.ts serves, only at https://<name>.ts.net
+# through tailscale serve; the Vite proxy forwards it. The old viewer_token name
+# is not accepted: a browser sent it to every 127.0.0.1 port (F2105).
+TOKEN_COOKIE = "__Host-viewer_token"
 
 logger = logging.getLogger(__name__)
 

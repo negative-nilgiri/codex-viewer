@@ -20,6 +20,7 @@ frontend (`frontend/`), run natively with `just` (uvicorn plus `vite preview`).
 - Schema changes need a `SCHEMA_VERSION` bump and a migration branch in `database.py`.
 - Raw HTML in Markdown is sanitized (`rehype-sanitize` in `MarkdownRenderer.tsx`, Mermaid `securityLevel: 'strict'`), because transcripts are agent-written and run in the viewer's origin. Do not loosen it. Agent markup (SHE-886) is allowed element by element, never as raw HTML.
 - Both servers refuse every request without the access token (`VIEWER_TOKEN_FILE`, default `~/.hive/viewer/token`). Keep the Vite plugin and the backend middleware checking it, and never put the token in a URL or a log line. Run the app on spare ports with a token file in your work folder.
+- The token page sets its `__Host-viewer_token` cookie (Secure) only for a request `tailscale serve` proxied over HTTPS from a `*.ts.net` name, and refuses `127.0.0.1`, `localhost`, IPs and plain HTTP: a browser sends a cookie to every port of its host, so a worker's server there would receive it (SHE-1100 D1). Do not loosen it. Browsers use `https://<this Mac's name>.ts.net`; scripts send `Authorization: Bearer` to `127.0.0.1`. Never run `tailscale cert` or `tailscale serve --https` for the Mac's name, and never write that name in the repository: tests use a made-up `*.ts.net` Host.
 - New Markdown element components in `MarkdownRenderer.tsx` must stamp `data-source-*-line` attributes (`sourcePosition(node)`), or annotations inside them lose line information.
 
 ## Commands
@@ -34,7 +35,7 @@ cd frontend && npm ci && npm run lint && npm run build && npm test
 # Both
 just test
 
-# Run the app in the background at http://127.0.0.1:41730 (ports: VIEWER_PORT, VIEWER_API_PORT)
+# Run the app in the background on 127.0.0.1:41730 (ports: VIEWER_PORT, VIEWER_API_PORT); browsers open it through just tailscale-serve
 just setup && just up      # stop with just down; logs in data/viewer.log
 
 # Or in this terminal until Ctrl-C

@@ -101,7 +101,7 @@ served by uvicorn) and `cli.py` (`viewer` command, also `python -m session_viewe
 
 | Area | Routes |
 | --- | --- |
-| Access token | Every route, `/api/health` included: `require_token` middleware, 401 without `Authorization: Bearer` or the `viewer_token` cookie |
+| Access token | Every route, `/api/health` included: `require_token` middleware, 401 without `Authorization: Bearer` or the `__Host-viewer_token` cookie |
 | Health | `GET /api/health` |
 | Sessions | `GET /api/sessions`, `POST /api/sessions/discover`, `GET /api/sessions/{profile}/{id}` |
 | Messages | `GET .../messages`, `GET .../search` |
@@ -162,7 +162,7 @@ Notes that matter when editing:
 - Virtuoso indexes are 0-based; `message_index` from the API is 1-based. Conversions happen throughout `Transcript` (`index + 1`, `messageIndex - 1`).
 - Messages are fetched in blocks of 30 (`BLOCK_SIZE`); at most 7 blocks stay cached (`MAX_CACHED_BLOCKS`).
 - Annotation anchoring depends on the `data-source-*-line` attributes added in `MarkdownRenderer.tsx`. A new Markdown element component should call `sourcePosition(node)` or annotations inside it will lose line information.
-- `vite.config.ts` proxies `/api` to `127.0.0.1:$VIEWER_API_PORT` (default 41731) in `vite` and `vite preview`, and allows `*.ts.net` hosts for `tailscale serve`. Its `requireToken` plugin answers 401 to every request without the access token, before the proxy and static files, and serves the token page (`GET`/`POST /token`) that sets the `viewer_token` cookie. `token.test.ts` tests it in a real `vite preview`.
+- `vite.config.ts` proxies `/api` to `127.0.0.1:$VIEWER_API_PORT` (default 41731) in `vite` and `vite preview`, and allows `*.ts.net` hosts for `tailscale serve`. Its `requireToken` plugin answers 401 to every request without the access token, before the proxy and static files, and serves the token page (`GET`/`POST /token`) that sets the `__Host-viewer_token` cookie, only through `tailscale serve` over HTTPS on a `*.ts.net` name (403 and no cookie anywhere else). `token.test.ts` tests it in a real `vite preview`.
 
 ## Where state lives
 
@@ -187,7 +187,7 @@ source copy of a session (original and archive) shares them.
 - File writes for metadata, bookmarks, and archives are atomic (temp file + `os.replace`).
 - Document IDs are validated and resolved under the configured root; escaping it must keep failing.
 - Raw HTML in Markdown is sanitized (`rehype-sanitize`, Mermaid `strict`), and `vite.config.ts` sends a Content-Security-Policy that blocks remote images. Do not loosen either.
-- Every request to either port needs the access token (SHE-1100); the token page is the only exception, and it never passes a request on. The token never goes in a URL or a log line.
+- Every request to either port needs the access token (SHE-1100); the token page is the only exception, and it never passes a request on. The token never goes in a URL or a log line. The cookie is set only at `https://*.ts.net` (SHE-1100 D1): at `127.0.0.1` it would reach any server a worker binds there.
 
 ## Task → where to look
 
@@ -241,7 +241,7 @@ cd frontend && npm ci && npm run lint && npm run build && npm test
 just test
 
 # Run the app
-just setup && just up      # background; then: just open (http://127.0.0.1:41730)
+just setup && just up      # background; then: just tailscale-serve and just open (https://<this Mac's name>.ts.net)
 just down                  # stop it; just logs follows data/viewer.log
 just serve                 # or run it in this terminal until Ctrl-C
 ```

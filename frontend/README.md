@@ -14,4 +14,6 @@ npm test   # the access token gate in vite.config.ts
 forwards `/api` to the backend on `VIEWER_API_PORT` (see `vite.config.ts`).
 Both `vite` and `vite preview` read the access token from `VIEWER_TOKEN_FILE`
 (default `~/.hive/viewer/token`) on start and answer 401 to every request
-without it; open `/token` first to give it to the browser.
+without it. A browser gets it once at `https://<this Mac's name>.ts.net/token`,
+through `tailscale serve`; the token page refuses `127.0.0.1` and `localhost`, so
+locally use `Authorization: Bearer`.

@@ -19,7 +19,7 @@ repository; set them yourself when running the commands above by hand):
 - `VIEWER_ARCHIVES_DIRECTORY`, default `/data/archives`
 - `VIEWER_DOCUMENTS_DIRECTORY`, default `/documents` (read directly; not indexed)
 - `VIEWER_TOKEN_FILE`, default `~/.hive/viewer/token`: the access token every
-  request must carry (`Authorization: Bearer` or the `viewer_token` cookie).
+  request must carry (`Authorization: Bearer` or the `__Host-viewer_token` cookie).
   If the file is missing or empty, every request gets 401.
 
 Export the currently indexed user/assistant conversation without synchronizing

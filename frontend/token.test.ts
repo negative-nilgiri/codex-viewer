@@ -48,12 +48,27 @@ function request(path: string, init: RequestInit = {}) {
   return fetch(origin + path, { redirect: 'manual', ...init })
 }
 
-function postToken(value: string) {
-  return request('/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ token: value }).toString(),
+// What tailscale serve sends for https://<name>.ts.net (a made-up name, F2367): the browser's Host
+// and X-Forwarded-Proto. Through node:http, because fetch may not send a Host header as given.
+const tailnet = { Host: 'viewer-test.example-tailnet.ts.net', 'X-Forwarded-Proto': 'https' }
+
+function rawRequest(method: string, path: string, headers: Record<string, string>, body = '') {
+  return new Promise<{ status: number, headers: IncomingHttpHeaders, body: string }>((resolve, reject) => {
+    const req = httpRequest(origin + path, { method, headers })
+    req.on('response', (response) => {
+      let text = ''
+      response.setEncoding('utf8')
+      response.on('data', (chunk) => (text += chunk))
+      response.on('end', () => resolve({ status: response.statusCode ?? 0, headers: response.headers, body: text }))
+    })
+    req.on('error', reject)
+    req.end(body)
   })
+}
+
+function postToken(value: string, headers: Record<string, string> = tailnet) {
+  return rawRequest('POST', '/token', { ...headers, 'Content-Type': 'application/x-www-form-urlencoded' },
+    new URLSearchParams({ token: value }).toString())
 }
 
 // Pages, assets, unknown paths and the F2093 probes through the proxy, /api/health included.
@@ -74,9 +89,11 @@ const wrongCredentials: Record<string, string>[] = [
   { Authorization: `Bearer ${token}x` },
   { Authorization: `Basic ${token}` },
   { Authorization: token },
-  { Cookie: 'viewer_token=wrong' },
+  { Cookie: '__Host-viewer_token=wrong' },
   { Cookie: `other_token=${token}` },
-  { Cookie: `xviewer_token=${token}` },
+  { Cookie: `x__Host-viewer_token=${token}` },
+  // The old cookie name, which a browser also sent to every 127.0.0.1 port (F2105).
+  { Cookie: `viewer_token=${token}` },
 ]
 
 test('every request without the token gets an empty 401 and never reaches the backend', async () => {
@@ -96,8 +113,8 @@ test('every request without the token gets an empty 401 and never reaches the ba
 for (const [name, headers] of [
   ['a Bearer header', { Authorization: `Bearer ${token}` }],
   ['a lowercase bearer header', { Authorization: `bearer ${token}` }],
-  ['the cookie', { Cookie: `viewer_token=${token}` }],
-  ['the cookie among others', { Cookie: `theme=dark; viewer_token=${token}` }],
+  ['the cookie', { Cookie: `__Host-viewer_token=${token}` }],
+  ['the cookie among others', { Cookie: `theme=dark; __Host-viewer_token=${token}` }],
 ] as const) {
   test(`the token as ${name} opens pages, assets and the /api proxy`, async () => {
     const page = await request('/', { headers })
@@ -121,22 +138,56 @@ for (const [name, headers] of [
   })
 }
 
-test('the token page is served without the token and holds no secret', async () => {
+test('the token page is served without the token through tailscale serve and holds no secret', async () => {
   for (const path of ['/token', '/token?next=/']) {
-    const response = await request(path)
+    const response = await rawRequest('GET', path, tailnet)
     assert.equal(response.status, 200)
-    const body = await response.text()
+    const body = response.body
     assert.match(body, /<form method="post" action="\/token">/)
     // Not type="password": Chrome would offer to save it (see tokenPage in vite.config.ts).
     assert.match(body, /name="token" type="text" autocomplete="off"/)
     assert.doesNotMatch(body, /type="password"|rel="icon"/)
     assert.doesNotMatch(body, new RegExp(token))
     // Its own policy lets the form post to the viewer; the app's policy forbids every form.
-    const policy = response.headers.get('content-security-policy') ?? ''
+    const policy = String(response.headers['content-security-policy'])
     assert.match(policy, /form-action 'self'/)
     assert.match(policy, /default-src 'none'/)
-    assert.equal(response.headers.get('referrer-policy'), 'no-referrer')
-    assert.equal(response.headers.get('set-cookie'), null)
+    assert.equal(response.headers['referrer-policy'], 'no-referrer')
+    assert.equal(response.headers['set-cookie'], undefined)
+  }
+})
+
+// Loopback names and the tailnet IP: a cookie set there would reach a worker's server on the same
+// host (F2105, F2106). Plain HTTP or a non-ts.net name means the request did not come through serve
+// over HTTPS. Without a Host header, node:http sends the real 127.0.0.1:<port>.
+const refusedOrigins: Record<string, string>[] = [
+  {},
+  { 'X-Forwarded-Proto': 'https' },
+  { Host: 'localhost', 'X-Forwarded-Proto': 'https' },
+  { Host: 'localhost:41730' },
+  { Host: '[::1]', 'X-Forwarded-Proto': 'https' },
+  { Host: '100.64.0.1', 'X-Forwarded-Proto': 'https' },
+  { Host: tailnet.Host },
+  { Host: tailnet.Host, 'X-Forwarded-Proto': 'http' },
+  { Host: tailnet.Host, 'X-Forwarded-Proto': 'https, http' },
+  { Host: `${tailnet.Host}.localhost`, 'X-Forwarded-Proto': 'https' },
+  { Host: 'ts.net', 'X-Forwarded-Proto': 'https' },
+]
+
+test('the token page refuses, without a form or a cookie, any request that did not come through serve over HTTPS', async () => {
+  for (const headers of refusedOrigins) {
+    for (const response of [
+      await rawRequest('GET', '/token', headers),
+      await rawRequest('HEAD', '/token', headers),
+      await postToken(token, headers),
+    ]) {
+      const label = JSON.stringify(headers)
+      assert.equal(response.status, 403, label)
+      assert.equal(response.headers['set-cookie'], undefined, label)
+      assert.doesNotMatch(response.body, /<form|<input/, label)
+      assert.doesNotMatch(response.body, new RegExp(token), label)
+      if (response.body) assert.match(response.body, /open https:\/\/&lt;this Mac’s name&gt;\.ts\.net\/token/, label)
+    }
   }
 })
 
@@ -149,29 +200,29 @@ test('a wrong token posted to the token page sets no cookie', async () => {
   for (const value of ['', 'wrong', `${token}x`]) {
     const response = await postToken(value)
     assert.equal(response.status, 401)
-    assert.equal(response.headers.get('set-cookie'), null)
-    const body = await response.text()
-    assert.match(body, /That token is not the viewer’s/)
+    assert.equal(response.headers['set-cookie'], undefined)
+    assert.match(response.body, /That token is not the viewer’s/)
   }
 })
 
 test('an oversized form gets a 413 and no cookie', async () => {
   const response = await postToken(`${token}${'x'.repeat(10_000)}`)
   assert.equal(response.status, 413)
-  assert.equal(response.headers.get('set-cookie'), null)
+  assert.equal(response.headers['set-cookie'], undefined)
 })
 
-test('the right token posted to the token page sets an HttpOnly, SameSite=Strict cookie that opens the viewer', async () => {
+test('the right token posted through serve over HTTPS sets a __Host- Secure cookie that opens the viewer', async () => {
   const response = await postToken(` ${token}\n`)
   assert.equal(response.status, 303)
-  assert.equal(response.headers.get('location'), '/')
-  assert.equal(await response.text(), '')
-  const cookie = response.headers.get('set-cookie') ?? ''
-  const [pair, ...attributes] = cookie.split('; ')
-  assert.equal(pair, `viewer_token=${token}`)
-  assert.deepEqual(attributes, ['Path=/', 'Max-Age=34560000', 'HttpOnly', 'SameSite=Strict'])
-  const page = await request('/', { headers: { Cookie: pair } })
+  assert.equal(response.headers.location, '/')
+  assert.equal(response.body, '')
+  const [pair, ...attributes] = (response.headers['set-cookie'] ?? []).join().split('; ')
+  assert.equal(pair, `__Host-viewer_token=${token}`)
+  assert.deepEqual(attributes, ['Path=/', 'Max-Age=34560000', 'HttpOnly', 'SameSite=Strict', 'Secure'])
+  // Vite's host check lets the ts.net name through to the app.
+  const page = await rawRequest('GET', '/', { ...tailnet, Cookie: pair })
   assert.equal(page.status, 200)
+  assert.match(page.body, /<title>app<\/title>/)
 })
 
 // `vite` (npm run dev) answers a websocket upgrade outside the connect middlewares.
@@ -213,11 +264,16 @@ test('the dev server refuses a websocket upgrade without the token and accepts i
   try {
     await dev.listen()
     const port = (dev.httpServer?.address() as AddressInfo).port
-    const refused: Record<string, string>[] = [{}, { Authorization: 'Bearer wrong' }, { Cookie: 'viewer_token=wrong' }]
+    const refused: Record<string, string>[] = [
+      {},
+      { Authorization: 'Bearer wrong' },
+      { Cookie: '__Host-viewer_token=wrong' },
+      { Cookie: `viewer_token=${token}` },
+    ]
     for (const headers of refused) {
       assert.equal(await upgrade(port, headers), 401, JSON.stringify(headers))
     }
-    assert.equal(await upgrade(port, { Cookie: `viewer_token=${token}` }), 'upgraded')
+    assert.equal(await upgrade(port, { Cookie: `__Host-viewer_token=${token}` }), 'upgraded')
     assert.equal(await upgrade(port, { Authorization: `Bearer ${token}` }), 'upgraded')
   } finally {
     await dev.close()

@@ -122,7 +122,7 @@ Here:
 
 ```bash
 just up      # build the frontend, then start the viewer in the background
-just open    # open http://127.0.0.1:41730 in the default browser
+just open    # open https://<this Mac's name>.ts.net in the default browser
 just down    # stop it
 ```
 
@@ -141,9 +141,11 @@ the open session to follow new messages.
   If either server exits, the other one is stopped too.
 - The viewer stops when the computer restarts. Run `just up` again afterwards.
 - `just serve` runs the same thing in the current terminal until Ctrl-C.
-- Vite accepts `*.ts.net` host names, so `just tailscale-serve` (port 80 of the
-  tailnet name → `VIEWER_PORT`) reaches the running viewer from a phone on the
-  tailnet. It refuses to start when the viewer isn't answering.
+- `just tailscale-serve` serves the running viewer over HTTPS at
+  `https://<this Mac's name>.ts.net` (`tailscale serve --https=443` →
+  `VIEWER_PORT`), for the Mac's browser and the phone alike; Vite accepts
+  `*.ts.net` host names. It refuses to start when the viewer isn't answering.
+  `just open` opens that address.
 
 After changing `.env`, `config/sources.toml`, or the application code, run
 `just restart`.
@@ -156,24 +158,39 @@ hold the owner's conversations, and anything on the Mac can reach `127.0.0.1`,
 agents in hive's sandbox included. The only thing served without it is the
 token page, `/token`.
 
+Browsers use the viewer only at `https://<this Mac's name>.ts.net`, through
+`just tailscale-serve`, never at `127.0.0.1` or `localhost`. A browser sends a
+cookie to every port of its host, so a cookie set at `127.0.0.1`, `localhost`
+or the tailnet IP would also go to any server an agent runs there. The HTTPS
+name keeps it from them: the cookie is Secure, and no agent can get a
+certificate for that name.
+
+- **Once, at install:** the tailnet needs HTTPS certificates (Tailscale admin
+  console, DNS page) before `just tailscale-serve` works. That publishes the
+  Mac's tailnet name in public certificate logs, permanently, so decide on the
+  Mac's name in Tailscale first.
+
 - **The token** is a random value in `~/.hive/viewer/token` (mode 0600; hive's
   sandbox denies workers `~/.hive`). `just token` creates it when it is missing,
   and `just setup`, `just up` and `just serve` run `just token`. It never
   prints the token. `VIEWER_TOKEN_FILE` in `.env` points both servers at
   another file; `just restart` after changing it.
-- **Give it to a browser once.** Open `http://127.0.0.1:41730/token` on the Mac,
-  or `http://<mac name>.<tailnet>.ts.net/token` on the phone, paste the token
-  and press **Open the viewer**. `pbcopy < ~/.hive/viewer/token` copies it on
-  the Mac; Universal Clipboard carries it to an iPhone. The page posts the
-  token, never puts it in a URL, and gets back a cookie (`viewer_token`,
-  HttpOnly, SameSite=Strict, 400 days, Secure over HTTPS) for that host name:
-  `127.0.0.1`, `localhost` and the `ts.net` name each need it once.
+- **Give it to each browser once.** Open `https://<this Mac's name>.ts.net/token`
+  on the Mac and on the phone, paste the token and press **Open the viewer**.
+  `pbcopy < ~/.hive/viewer/token` copies it on the Mac; Universal Clipboard
+  carries it to an iPhone. The page posts the token, never puts it in a URL,
+  and gets back a cookie (`__Host-viewer_token`: Secure, HttpOnly,
+  SameSite=Strict, 400 days, for that host name only). At any other address
+  (`127.0.0.1`, `localhost`, the tailnet IP, or plain HTTP) the token page
+  shows no form, answers 403, and sets no cookie.
 - **Other clients** send `Authorization: Bearer <token>`. `just health` and
   `just up` read the token from the file and pass it to curl on stdin, so it
   never shows in `ps`.
 - **Change the token:** delete the file, run `just token` and `just restart`,
   then give the new token to each browser again. Browsers holding the old one
-  get 401.
+  get 401. Change it too if it was ever given to a browser at `127.0.0.1`
+  (the old `viewer_token` cookie), since that cookie may have reached another
+  server.
 - SameSite=Strict means a link to the viewer from another site opens without
   the cookie (a blank page): open the viewer from the address bar or a bookmark.
 
@@ -558,7 +575,9 @@ Rendered HTML and Mermaid output are sanitized, so a transcript cannot run scrip
 in the viewer, and a Content-Security-Policy keeps remote images in transcripts
 from loading. Both servers bind to `127.0.0.1` and refuse every request without
 the access token: a plugin in `frontend/vite.config.ts` checks it before Vite's
-proxy and static files, and a middleware in the backend checks it again.
+proxy and static files, and a middleware in the backend checks it again. The
+token page sets its cookie only at the `https://*.ts.net` address that
+`tailscale serve` proxies.
 
 ## Synchronization and stored data
 
@@ -682,8 +701,10 @@ records.
 ### The browser shows a blank page
 
 The browser has no access token cookie for this host name, or an old one: the
-viewer answers 401 with an empty body. Open `/token` on the same host name and
-give it the token (see [Open the viewer with its access token](#open-the-viewer-with-its-access-token)).
+viewer answers 401 with an empty body. Open `https://<this Mac's name>.ts.net/token`
+and give it the token (see [Open the viewer with its access token](#open-the-viewer-with-its-access-token)).
+At `127.0.0.1` or `localhost` the viewer always answers 401 in a browser: use
+the `ts.net` address.
 
 ### The browser still shows an older frontend
 
@@ -716,10 +737,12 @@ npm test
 ## HTTP API
 
 The React frontend uses these endpoints. Every request, `/api/health` included,
-needs the access token as `Authorization: Bearer <token>` or the `viewer_token`
+needs the access token as `Authorization: Bearer <token>` or the `__Host-viewer_token`
 cookie; without it the answer is 401 with an empty body, before any other check.
 Vite serves the token page (`GET /token`, and `POST /token` with the form field
-`token`, which answers 303 with the cookie or 401). The backend only accepts the Host
+`token`, which answers 303 with the cookie or 401). Unless the request came from
+`tailscale serve` over HTTPS (a `*.ts.net` Host and `X-Forwarded-Proto: https`),
+both answer 403 with no form and no cookie. The backend only accepts the Host
 names `127.0.0.1`, `localhost` and `*.ts.net`, and refuses every write (anything
 but GET, HEAD or OPTIONS) that lacks the header `X-Viewer-Write: 1` with 403. It serves no
 `/docs`, `/redoc` or `/openapi.json`.
