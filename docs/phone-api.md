@@ -1,9 +1,19 @@
 # The iPhone app's API on the work Mac (SHE-1137)
 
-Version: **v0.3** (draft, after the security review of v0.2)
+Version: **v0.4** (draft, after the security re-check of v0.3)
 
 ## Changelog
 
+- **v0.4** (2026-11-26): applies the security re-check of v0.3 (security run 1289): 2 should-fix
+  (N1, N2) and 3 minor findings (N3 to N5). **Nothing changes on the app side:** the routes, the
+  message format, the plaintexts, the error codes and the app's behaviour are as in v0.3.
+  - Connections from peers that are not pinned are closed as soon as they are accepted, before
+    uvicorn counts them, with a deadline for the request head (N2). This is proposed and untried.
+  - `just health` checks the listener's PID and what `lsof` shows on both addresses, not the
+    state file alone (N1).
+  - A notification on every exit that leaves the listener not serving (N3).
+  - `phone-key` clears the screen and the scrollback after the key is copied (N4).
+  - Two threat-model rows are updated (N5). `botActor { name }` is confirmed in the schema.
 - **v0.3** (2026-11-26): applies the security review of v0.2 (security run 1289): 1 blocker,
   6 should-fix and 5 minor findings.
   - Every request and response body is sealed with ChaCha20-Poly1305, under a key derived from
@@ -130,7 +140,10 @@ the **app listener**: it serves only the app, and it is still the only way to se
 - **What it accepts:** a request is served only when all of these hold, checked in this order:
   1. The TCP peer address is one of the phone's two tailnet addresses. They are pinned in the
      Mac's configuration (`VIEWER_PHONE_PEER` and `VIEWER_PHONE_PEER6` in the viewer's gitignored
-     `.env`). Otherwise the answer is 403 `peer_refused`.
+     `.env`). Otherwise the connection is closed as soon as it is accepted, before any byte is
+     read ([Which process runs the listener](#which-process-runs-the-listener), security review
+     N2). The app layer still answers 403 `peer_refused` to an unpinned peer, as a second check
+     should one ever reach it.
      - WireGuard drops packets whose source does not match the sending device's key. So no
        process on the Mac, and no other tailnet device, can send from the phone's address.
   2. The request has no `Origin` header. Otherwise 403 `origin_refused`.
@@ -213,6 +226,13 @@ fallback they ship only once SHE-1100's blocker B1 is closed (security review S6
   - It stores the key in the owner's login keychain, as a generic password: service
     `sessions-viewer.phone-app`. The listener reads it from there when it starts.
   - It never writes the key to a file, a log, lcs or a room.
+  - After the owner confirms they copied the key, it clears the screen and the terminal's
+    scrollback. Inside tmux (`TMUX` set) it also runs `tmux clear-history` on its own pane. The key
+    then stays out of anything that reads the pane later, such as the relay's capture of the last
+    lines of a Claude pane (security review N4).
+  - The guards cover Claude Code and hive runs. Under another harness the owner uses (Codex, omp,
+    agy), only the terminal check applies, and whether those give a command a pseudo-terminal is
+    not checked. So the rule stays: a plain terminal, never through an agent.
 - **Why the keychain and not a hash:** checking a signature and opening a seal need the key
   itself. SHE-1138 allows "a hash or the keychain", and this contract takes the keychain.
 - **On the phone:** the owner enters the key in the app's settings, by pasting it or scanning the
@@ -377,7 +397,24 @@ process, from this repository's backend package. It is not the viewer's backend 
   - The config turns off proxy headers and the server header, and bounds connections before
     authentication (security review M5): at most 16 at once (`limit_concurrency`), 5 seconds
     idle keep-alive (`timeout_keep_alive`), and 16 KiB of unparsed request head
-    (`h11_max_incomplete_event_size`). SHE-1138 checks these names against the installed uvicorn.
+    (`h11_max_incomplete_event_size`). uvicorn 0.52.4, the version `backend/uv.lock` locks,
+    accepts these names (security re-check).
+  - **Unpinned peers are dropped at accept** (security review N2). uvicorn counts a connection
+    toward `limit_concurrency` as soon as it is accepted, and a connection that never sends a byte
+    is never timed out. So without this, 16 silent connections from any local worker lock the phone
+    out, with an unsigned 503 (shown by the re-check).
+    - The listener passes `uvicorn.Config(http=…)` a subclass of uvicorn's h11 protocol. Its
+      `connection_made` reads the transport's peer address and closes the transport at once
+      unless it is one of the phone's two pinned addresses. Unpinned peers are then never counted
+      or parsed.
+    - The same subclass starts a deadline when the connection is made: if the request head has not
+      fully arrived within 5 seconds, the connection is closed. This bounds a pinned peer's
+      half-sent request too.
+    - **Proposed, untried:** SHE-1138 builds it and tests that 16 silent connections from a local
+      process leave the phone's request answered. It also tests that a silent connection is
+      closed after 5 seconds. If uvicorn's protocol class cannot be subclassed this way, SHE-1138
+      reports it before choosing another way. A different way must give the same result, and must
+      not change anything the app sees.
 - **Never `SO_REUSEPORT`** (security review S2). With it, a worker can bind the same address and
   port while the listener runs, and take every connection (shown, T3). The sockets may set
   `SO_REUSEADDR`, as uvicorn does; that lets no one bind the same address (shown, T2). No uvicorn
@@ -394,19 +431,28 @@ process, from this repository's backend package. It is not the viewer's backend 
 - **A failed bind fails closed and is shown to the owner** (F2335):
   - At start, the listener tries to bind both addresses for up to 30 seconds, once a second.
     Then it exits with an error. It never serves one family without the other.
-  - It writes its state (`serving`, or `not serving` with why: the port is held, the address is
-    missing) to a file under the viewer's `data/`.
-  - `just up` and `just health` read that state. When the listener is configured but not
-    serving, they print a failure line saying another program may hold the port, and they exit
-    non-zero. They also list what listens on that port (`lsof -nP -iTCP:<port> -sTCP:LISTEN`, as
-    the justfile already does for the viewer's ports), so the owner knows what to stop. The viewer
-    itself keeps running (AT D38).
+  - It writes its state (`serving` with its PID, or `not serving` with why: the port is held, the
+    address is missing) to a file under the viewer's `data/`. **That file is a hint only**
+    (security review N1): a listener killed without warning leaves it saying `serving`.
+  - `just up` and `just health` pass only when all of these hold:
+    - the PID recorded in the file is alive;
+    - `lsof -nP -iTCP:<port> -sTCP:LISTEN` shows that same PID listening on both of the Mac's
+      tailnet addresses at that port;
+    - nothing else listens on the port.
+
+    Anything else is a failure. They print a line saying another program may hold the port, list
+    what `lsof` shows on that port (as the justfile already does for the viewer's ports, so the
+    owner knows what to stop), and exit non-zero. The viewer itself keeps running (AT D38).
   - **Its exit never stops the viewer.** Today `run_viewer.sh` stops both servers as soon as either
     one exits. SHE-1138 supervises the listener apart from that loop, so a listener that gives up
     (or crashes) leaves Vite and the backend running.
-  - When the listener exits later (a crash), `run_viewer.sh` does not restart it on its own, since
-    each restart is a window for a squatter. It shows the owner a macOS notification, "The phone
-    listener stopped: run just health", and `just health` fails until the owner restarts it.
+  - **Every exit that leaves the listener not serving** sends the owner a macOS notification:
+    "The phone listener is not serving: run just health". That covers a bind that gave up at
+    start and a later crash (security review N3). Nothing restarts it on its own, since each
+    restart is a window for a squatter. `just health` fails until the owner restarts it.
+  - Whether a notification from the background job that `just up` starts shows at all (for
+    example when `just up` ran over SSH) is not checked. `just health` failing is the signal to
+    rely on.
 - **Why a separate process:**
   - The viewer's app (its trusted-host check, its write header, its transcript routes) stays as
     it is.
@@ -444,17 +490,17 @@ process, from this repository's backend package. It is not the viewer's backend 
 | Attacker | What it tries | Outcome |
 |---|---|---|
 | A local worker | Connects to the listener on loopback | Connection refused: nothing listens there |
-| A local worker | Connects to the Mac's own tailnet address and port 41732 | 403 `peer_refused`: its peer address is the Mac's, not the phone's (shown, T7) |
+| A local worker | Connects to the Mac's own tailnet address and port 41732 | Closed at accept: its peer address is the Mac's, not the phone's (shown, T7; the close at accept is N2's fix, untried) |
 | A local worker | Binds the wildcard address on port 41732 while the listener runs | It gets only loopback traffic, which the listener never uses (shown, T1) |
 | A local worker | Binds the listener's exact address while it runs | "Address already in use", as long as the listener never sets `SO_REUSEPORT`, which the contract forbids (shown, T2 and T3) |
-| A local worker | Binds the IPv6 side of the port while the listener runs | The listener holds the Mac's IPv6 tailnet address too. A bind on that exact address fails, as for IPv4: inferred from T2, not shown on IPv6, and tested by SHE-1138. A wildcard `[::]` bind with reuse options gets no tailnet traffic, as T1 showed for IPv4. This closes T6 and M4. |
+| A local worker | Binds the IPv6 side of the port while the listener runs | The listener holds the Mac's IPv6 tailnet address too. A bind on that exact address fails with every socket option, as for IPv4 (shown by the re-check). A wildcard `[::]` bind with reuse options gets no tailnet traffic, as T1 showed for IPv4. This closes T6 and M4. |
 | A worker that took port 41732 while the listener was down (a restart race, shown, T4) | Reads the app's requests; answers with made-up data | It sees when the app calls, which of the three paths, and the rough body sizes. It reads no text, no project and no item: bodies are sealed. It cannot replay (address pin, nonce, 60-second window), and its answers fail the app's check, which tells the owner not to resend. The listener's failed bind is shown to the owner (`just up` and `just health` fail), so the squatter does not keep the port unnoticed. |
-| Another tailnet device | Calls any endpoint | 403 `peer_refused`. WireGuard stops it from spoofing the phone's address (by design, not tested: T8). |
+| Another tailnet device | Calls any endpoint | Closed at accept. WireGuard stops it from spoofing the phone's address (by design, not tested: T8). |
 | A web page in Safari on the phone (same address) | POST, or a cross-origin fetch | 403 `origin_refused` |
 | The same page | A plain navigation or `<img>` GET (no `Origin`) | 401 `signature_missing`, unsigned. It also cannot read a cross-origin response: the listener sends no CORS headers. |
 | Another app on the phone | Calls any endpoint | 401: it has no app key (the iOS keychain is per app) |
 | Anyone | Replays a captured request | Refused: wrong address, or `nonce_reused`, or `time_skew` |
-| A local worker | Opens many connections before authentication | At most 16 at once, 5 seconds idle, 16 KiB of head. It can slow the phone, not starve the process of memory (M5, not tested) |
+| A local worker | Opens many connections before authentication | Each is closed at accept, before it counts toward the 16-connection limit, so it cannot lock the phone out (N2's fix, proposed, untried). Without that fix, 16 silent connections lock the phone out with an unsigned 503, while `just health` passes (shown by the re-check). |
 | A worker | Files an lcs proposal or question with the owner as decider | **Not stopped: a known limit.** It shows on the owner's list as an lcs item. See [lcs items are not authenticated](#lcs-items-are-not-authenticated) (security review S3). |
 | The owner, by mistake | Runs `just phone-key` through an agent | Refused by the command (S5) |
 | A misconfiguration | The phone's pin set to the Mac's own address | The listener refuses to start (M1) |
@@ -904,8 +950,7 @@ query OwnerItems($decider: String!, $after: String) {
 }
 ```
 
-`botActor { name }` is the one field name above that was not checked against the schema (the
-`ActorBot` type's fields were not read). SHE-1138 checks it.
+`ActorBot` has `id`, `name` and `type` (the deck manager's check of the schema).
 
 **How the listener holds the lcs key** (security review S4):
 
@@ -1137,7 +1182,11 @@ decision. Until then, this contract describes that option.
   - after the listener starts, a second bind on each of its two addresses, with and without
     `SO_REUSEADDR` and `SO_REUSEPORT`, fails (S2);
   - a held port: the listener exits after its retries, `just health` fails and names what holds
-    the port, and Vite and the backend keep running (fail closed, AT D38);
+    the port, a notification is sent, and Vite and the backend keep running (fail closed, AT D38);
+  - a stale state file: kill the listener with SIGKILL, then `just health` fails, even with
+    another process listening on the port (N1);
+  - unpinned peers closed at accept: 16 silent local connections leave the phone's request
+    answered, and a silent connection is closed after 5 seconds (N2);
   - the configuration checks: a pin equal to a bind address, or outside Tailscale's ranges, is
     refused (M1);
   - `just phone-key` refuses without a terminal, and under `CLAUDECODE` or `HIVE_RUN_ID` (S5);
