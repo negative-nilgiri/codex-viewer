@@ -138,7 +138,7 @@ the open session to follow new messages.
   `127.0.0.1:VIEWER_PORT`, which serves the built frontend and forwards `/api`
   to the backend. The defaults are `~/.hive/viewer/api.sock` and `41730`;
   override either in `.env`. The socket's folder is created with mode 0700, and
-  a socket file left by a stopped backend is removed at start.
+  a stale socket file (after a crash or a reboot) is removed at start.
 - The output of both servers goes to `data/viewer.log` (`just logs` follows it).
   If either server exits, the other one is stopped too.
 - The viewer stops when the computer restarts. Run `just up` again afterwards.

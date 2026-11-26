@@ -10,7 +10,7 @@ trap 'kill $api $web 2>/dev/null; wait' EXIT
 trap 'exit' INT TERM HUP
 # The backend listens only on a Unix socket, in a folder only the owner can open (SHE-1100, F2382).
 (umask 077 && mkdir -p "$(dirname "$VIEWER_API_SOCKET")")
-# uvicorn cannot bind over the socket file a stopped backend leaves; one that answers is still running.
+# uvicorn cannot bind over a socket file a crash or reboot left behind; one that answers is still running.
 if [[ -S $VIEWER_API_SOCKET ]]; then
     if curl --silent --output /dev/null --unix-socket "$VIEWER_API_SOCKET" http://127.0.0.1/api/health; then
         echo "A viewer backend already listens on $VIEWER_API_SOCKET." >&2
