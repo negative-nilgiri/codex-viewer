@@ -5,20 +5,23 @@ Version: **v0.6** (draft: what building the Mac side settled, SHE-1138)
 ## Changelog
 
 - **v0.6** (2026-11-27): what building the Mac side settled (SHE-1138). **No route or field
-  changes; one new error code, `internal_error`.** Nothing changes in what the app sends.
+  changes. Two changes the app sees:** the new error code `internal_error`, and the settle rule
+  for CoS tells. Nothing changes in what the app sends.
   - A listener bug answers a sealed and signed 500 `internal_error`, never an unsigned page.
+  - A CoS tell stays on the owner's list until a later row of its thread settles it
+    (`hive cos settle`, SHE-1142, F2342), no longer until the owner next writes. A settle row is
+    never an item itself.
   - N2 is built and tested: uvicorn's h11 protocol, subclassed, closes an unpinned peer's
     connection at accept and a connection whose request head is late by 5 seconds.
   - The listener's state file is in the viewer's private run folder, not in `data/`, so the PID
     `just health` trusts cannot be written by a worker. It can also say `starting`.
   - A thread over the 6 MiB envelope cap loses messages from its far end, with `truncated: true`.
     Any other answer over the cap is a 502.
-  - A row of `hive cos thread --json` with a `settles` value (SHE-1142's `hive cos settle`) is not
-    a tell. A settled tell still stays until the owner next writes in that thread.
   - `running[]`'s `issue` and `title` come from deck's matching session: `mid_turn` has no issue.
   - The lcs query also asks each item's `issue { id identifier }`, which project matching needs.
     The address is `LCS_URL` with `/graphql` added, and sub-issues are read by the parent's id.
-  - `hive projects` prints a table, not JSON: the listener reads its first column.
+  - The listener reads `hive projects --json` (a list of objects in hive's order, each with a
+    `project` key). A hive without it is a source failure, never a fallback to its table.
   - The four addresses in `.env` must be written in their canonical form.
   - The 16 KiB text limit cannot be reached within 4000 characters (at most 16,000 bytes); the
     listener checks it all the same.
@@ -955,7 +958,7 @@ All commands run as the owner (see [Which process runs the listener](#which-proc
 
 | Part | Source |
 |---|---|
-| The project list | `hive projects`, which prints psql's table, not JSON: the listener reads its first column and refuses a row that is not a plain name. A JSON form in hive would remove this parsing. |
+| The project list | `hive projects --json`: a list of objects in hive's order, each with a `project` key. A hive without `--json`, or another shape, is a source failure (502 `source_failed`), never a fallback to the text table. A name that is not a plain name (letters, digits, `.`, `_`, `-`, not starting with `-`) is refused the same way. |
 | `report` | `hive room owner --project <p> --peek --json` (moves no read mark, so the CoS's wake still fires). Take the newest message whose `from` is `run <n>` and whose text does not start with `hive: `. |
 | `running[]` | `deck now --json`: the `mid_turn` entries whose `run.project` is the project. `mid_turn` has no issue: `issue` and `title` come from the `sessions[]` entry with the same `session_id`, `title` falling back to that issue, both `null` when there is none. |
 | `messageable` | The list of projects with a recorded CoS (from `hive cos start`). **SHE-1138 adds it to hive**, with a JSON form, for example `hive cos list --json` → `[{"project": "deck"}]`. Session ids are not needed and not returned. |
@@ -970,13 +973,13 @@ Owner rooms feed only `report`. They never feed `needs[]`.
 - **What counts:** a message in a project's thread with `from: "cos"`, `answers: null` and no
   `settles` value (a row of `hive cos settle`, SHE-1142, is not a tell).
   Replies (`answers` set) answer the owner, so they are not items. They show in the conversation.
-- **How long it stays:** a tell is an item until the owner writes in that project's thread after
-  it (any later message with `from: "owner"`). One owner message closes every earlier tell of
-  that project. "Not now" hides a tell for a while, as for any item.
-- **Known limit:** if the owner settles a tell some other way (at the Mac, or in the Signal
-  relay), it stays on the list until their next phone message to that CoS. SHE-1127 D2 gives the
-  CoS no command to close a tell. If this proves noisy, a small hive change (for example, a CoS
-  marking a tell settled) would fix it; it is not part of v1.
+- **How long it stays (v0.6):** a tell is an item until a later row of the same thread settles
+  it: a row whose `settles` names the tell's id, written by the CoS with `hive cos settle`
+  (SHE-1142). A message from the owner no longer closes a tell. "Not now" hides a tell for a
+  while, as for any item.
+- **Settle rows** (`from: "cos"`, `answers: null`, `settles` set) are never items. They show in
+  the conversation.
+- **Known limit:** a tell the CoS never settles stays on the list, whatever the owner wrote.
 - **Cost:** one `hive cos thread` per project with a CoS, in parallel, within the 15-second
   build cache. SHE-1138 may keep each thread in memory and read only `--after` the last id.
 
@@ -1175,8 +1178,8 @@ CoS tells the owner.
   15-second build cache.
 - **Failure mode:** something reaches the owner only if a CoS tells them, or it is an lcs item or
   a prompt. A CoS that forgets to tell leaves it off the list. That is the CoS's job under AT D17,
-  and `roles/cos.md` gains the rule (SHE-1127 D2 item 5). A tell settled outside the phone stays
-  on the list until the owner's next message to that CoS ([known limit](#cos-tells-on-the-owners-list)).
+  and `roles/cos.md` gains the rule (SHE-1127 D2 item 5). A tell stays on the list until its CoS
+  settles it ([CoS tells](#cos-tells-on-the-owners-list)).
   If D2 is not installed yet, the list has only lcs items and prompts.
 - **lcs items are not authenticated:** any worker holds the owner's lcs key and can file an item
   with the owner as decider. The app shows who it was filed by (self-declared) and offers no
@@ -1295,8 +1298,8 @@ decision. Until then, this contract describes that option.
     no lcs call to a non-HTTPS address (S4);
   - 413, 415 and 422 bodies;
   - each source failing alone (a warning, not a 502);
-  - a tell on the list until the owner's next message in that thread; replies never on the list;
-    an owner-room post never on the list;
+  - a tell on the list until a settle row names it, whatever the owner wrote; replies and settle
+    rows never on the list; an owner-room post never on the list;
   - `unknown_project` reaching no command.
 - **`README.md`'s "HTTP API"** gains the listener's routes once they are built. Until then, it
   links here as the planned contract.

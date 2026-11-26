@@ -14,16 +14,14 @@ from session_viewer_backend.phone.sources import (
     SourceError,
     Sources,
     post_https,
-    project_names,
 )
 
-PROJECTS = b"""\
- project | runs | open | last_activity
----------+------+------+---------------
- lantern |   12 |    1 | 26 Nov 11:58
- deck    |  120 |    3 | 26 Nov 22:20
- meadow  |    2 |    0 |
-"""
+# hive projects --json: a list of objects in hive's order, each with a "project" key.
+PROJECTS = [
+    {"project": "lantern", "runs": 12, "open": 1},
+    {"project": "deck", "runs": 120, "open": 3},
+    {"project": "meadow", "runs": 2, "open": 0},
+]
 
 
 def message(id, sender, text, answers=None, settles=None, at="2026-11-26T12:05:00Z"):
@@ -38,7 +36,7 @@ def message(id, sender, text, answers=None, settles=None, at="2026-11-26T12:05:0
 
 
 ANSWERS = {
-    "projects": PROJECTS.decode(),
+    "projects --json": PROJECTS,
     "cos list --json": [{"project": "lantern"}, {"project": "deck"}],
     "cos thread lantern --json": [
         message(6900, "owner", "Is 2.4 ready?", at="2026-11-26T11:00:00Z"),
@@ -337,13 +335,13 @@ EXPECTED_NEEDS = [
         "filed_by": None,
     },
     {
-        "id": "cos:deck:12",
+        "id": "cos:deck:10",
         "kind": "cos",
         "project": "deck",
-        "title": "A new tell.",
-        "detail": "A new tell.",
-        "since": "2026-11-26T10:00:00Z",
-        "ref": "deck CoS #12",
+        "title": "An old tell.",
+        "detail": "An old tell.",
+        "since": "2026-11-26T09:00:00Z",
+        "ref": "deck CoS #10",
         "filed_by": None,
     },
     {
@@ -443,22 +441,32 @@ def test_the_overview_from_every_source(tmp_path):
     assert overview["at"].endswith("Z") and len(overview["at"]) == 20
 
 
-def test_tells_stay_until_the_owner_next_writes_and_replies_settles_and_owner_rooms_never_count(
+def test_tells_stay_until_settled_and_replies_settles_and_owner_rooms_never_count(
     tmp_path,
 ):
     sources, _ = make_sources(tmp_path)
     cos = [item for item in sources.overview()["needs"] if item["kind"] == "cos"]
-    # deck: tell 10 closed by the owner's 11; tell 12 open; 13 is a settle, never a tell.
-    # lantern: 6905 is a reply; 6911 came after the owner's 6900.
-    assert [item["id"] for item in cos] == ["cos:deck:12", "cos:lantern:6911"]
+    # deck: tell 10 stays though the owner wrote 11; tell 12 is settled by 13, a settle row,
+    # never an item itself. lantern: 6905 is a reply, never an item; 6911 is a tell.
+    assert [item["id"] for item in cos] == ["cos:deck:10", "cos:lantern:6911"]
     answers = dict(ANSWERS)
     answers["cos thread lantern --json"] = ANSWERS["cos thread lantern --json"] + [
-        message(6920, "owner", "Go.")
+        message(6920, "owner", "Go."),
+        message(6921, "cos", "Pushed.", answers=6920),
     ]
     sources, _ = make_sources(tmp_path, answers)
     overview = sources.overview()
     assert [item["id"] for item in overview["needs"] if item["kind"] == "cos"] == [
-        "cos:deck:12"
+        "cos:deck:10",
+        "cos:lantern:6911",
+    ]
+    answers["cos thread lantern --json"] = answers["cos thread lantern --json"] + [
+        message(6922, "cos", "Done at the Mac.", settles=6911)
+    ]
+    sources, _ = make_sources(tmp_path, answers)
+    overview = sources.overview()
+    assert [item["id"] for item in overview["needs"] if item["kind"] == "cos"] == [
+        "cos:deck:10"
     ]
     # An owner-room post that asks the owner something is news, never an item.
     assert not any(
@@ -650,28 +658,35 @@ def test_thread_passes_after_as_one_argument(tmp_path):
 
 
 def test_hive_projects_failing_fails_the_overview(tmp_path):
-    sources, _ = make_sources(tmp_path, drop={"projects"})
+    sources, _ = make_sources(tmp_path, drop={"projects --json"})
     with pytest.raises(SourceError):
         sources.overview()
 
 
-def test_hive_projects_table():
-    assert project_names(PROJECTS) == ["lantern", "deck", "meadow"]
-    assert project_names(PROJECTS + b"(3 rows)\n") == ["lantern", "deck", "meadow"]
-    assert (
-        project_names(
-            b" project | runs | open | last_activity \n---------+---+---+---\n"
-        )
-        == []
-    )
-    for bad in (
-        b"",
-        b"oops\n",
-        PROJECTS + b" deck; rm | 1 | 0 | \n",
-        PROJECTS + b" -x | 1 | 0 | \n",
-    ):
-        with pytest.raises(SourceError):
-            project_names(bad)
+@pytest.mark.parametrize(
+    "printed",
+    [
+        " project | runs\n---------+-----\n deck    |    1\n",
+        '{"projects": []}',
+        '[{"name": "deck"}]',
+        '[{"project": "-x"}]',
+        '[{"project": "deck; rm"}]',
+        '[{"project": 1}]',
+    ],
+)
+def test_hive_projects_without_its_json_shape_fails_without_reading_text(
+    tmp_path, printed
+):
+    """A hive without --json, or another shape, is a source failure: no fallback to the table."""
+    sources, _ = make_sources(tmp_path, {**ANSWERS, "projects --json": printed})
+    with pytest.raises(SourceError):
+        sources.projects()
+
+
+def test_hive_projects_in_its_order(tmp_path):
+    sources, log = make_sources(tmp_path)
+    assert sources.projects() == ["lantern", "deck", "meadow"]
+    assert calls(log)[-1]["argv"] == ["projects", "--json"]
 
 
 def test_a_command_that_never_answers_times_out(tmp_path, monkeypatch):

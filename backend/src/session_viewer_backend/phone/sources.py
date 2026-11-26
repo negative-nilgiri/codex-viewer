@@ -122,27 +122,6 @@ def records(value, key=None):
     return items
 
 
-def project_names(table: bytes):
-    """The first column of `hive projects`, psql's aligned table: a header row, a rule, then rows.
-    shortcut: hive has no JSON form of this list yet; parse its JSON once it gets one."""
-    lines = table.decode("utf-8", "replace").splitlines()
-    header = next(
-        (n for n, line in enumerate(lines) if line.split("|")[0].strip() == "project"),
-        None,
-    )
-    if header is None:
-        raise SourceError("hive projects printed no header")
-    names = []
-    for line in lines[header + 2 :]:
-        if not line.strip() or (line.startswith("(") and line.endswith(")")):
-            continue
-        name = line.split("|")[0].strip()
-        if not PROJECT.fullmatch(name):
-            raise SourceError("hive projects printed an unexpected row")
-        names.append(name)
-    return names
-
-
 @dataclass
 class Lcs:
     """lcs's GraphQL API, with the owner's key, only over HTTPS. post is replaced by tests."""
@@ -274,7 +253,15 @@ class Sources:
     # The three routes' own reads and the send.
 
     def projects(self):
-        return project_names(run([self.hive, "projects"]))
+        """hive's projects in its order. A hive without --json fails here: no fallback to its table."""
+        names = [
+            item.get("project")
+            for item in records(run_json([self.hive, "projects", "--json"]))
+        ]
+        # Each name becomes one argument of hive commands: never one that reads as an option.
+        if not all(isinstance(name, str) and PROJECT.fullmatch(name) for name in names):
+            raise SourceError("hive projects printed an unexpected project")
+        return names
 
     def messageable(self):
         listed = records(run_json([self.hive, "cos", "list", "--json"]))
@@ -581,9 +568,9 @@ class Sources:
 
 
 def tells(project, messages):
-    """The CoS tells of a thread still on the owner's list: each until the owner next writes there.
-    A settle row (SHE-1142) is not a tell; settling does not yet take a tell off the list."""
-    last_owner = max((m["id"] for m in messages if m.get("from") == "owner"), default=0)
+    """The CoS tells of a thread still on the owner's list: each until a later row settles it
+    (`hive cos settle`, SHE-1142). A settle row is never a tell itself."""
+    settled = {m["settles"] for m in messages if m.get("settles") is not None}
     return [
         {
             "id": f"cos:{project}:{m['id']}",
@@ -600,7 +587,7 @@ def tells(project, messages):
         and m.get("answers") is None
         and m.get("settles") is None
         and isinstance(m.get("text"), str)
-        and m["id"] > last_owner
+        and m["id"] not in settled
     ]
 
 
