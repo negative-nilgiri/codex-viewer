@@ -137,9 +137,9 @@ for them.
 7. [POST /phone/v1/send](#post-phonev1send)
 8. [Where each part of the overview comes from](#where-each-part-of-the-overview-comes-from)
 9. [Sessions waiting on a permission prompt (open point 2, settled)](#sessions-waiting-on-a-permission-prompt-open-point-2-settled)
-10. [SHE-1137 Q1: where "what needs the owner" comes from (the owner decides)](#she-1137-q1-where-what-needs-the-owner-comes-from-the-owner-decides)
+10. [SHE-1137 Q1: where "what needs the owner" comes from (answered by D1)](#she-1137-q1-where-what-needs-the-owner-comes-from-answered-by-d1)
 11. ["Not now" (on the phone only)](#not-now-on-the-phone-only)
-12. [Choices: proposed for the owner, and settled here](#choices-proposed-for-the-owner-and-settled-here)
+12. [Choices: decided by SHE-1137 D2, and settled here](#choices-decided-by-she-1137-d2-and-settled-here)
 13. [Notes for SHE-1138 (Mac side)](#notes-for-she-1138-mac-side)
 14. [Notes for SHE-1139 (the app)](#notes-for-she-1139-the-app)
 
@@ -150,18 +150,18 @@ for them.
 | Overview: the projects, each with its manager's latest report line and what is running | [GET /phone/v1/overview](#get-phonev1overview), `projects[]`; [sources](#where-each-part-of-the-overview-comes-from) |
 | Overview: what waits on the owner, listed first | `needs[]` in the same response |
 | Overview: a project with nothing for the owner takes one line (AT D53) | `projects[].needs == 0`; [Notes for SHE-1139](#notes-for-she-1139-the-app) |
-| The owner's list: what needs the owner; news kept apart (SHE-1127 D1, as amended by D2) | `needs[]` and its `kind`; [Q1](#she-1137-q1-where-what-needs-the-owner-comes-from-the-owner-decides); [CoS tells](#cos-tells-on-the-owners-list); [open point 2](#sessions-waiting-on-a-permission-prompt-open-point-2-settled) |
+| The owner's list: what needs the owner; news kept apart (SHE-1127 D1, as amended by D2) | `needs[]` and its `kind`; [Q1](#she-1137-q1-where-what-needs-the-owner-comes-from-answered-by-d1); [CoS tells](#cos-tells-on-the-owners-list); [open point 2](#sessions-waiting-on-a-permission-prompt-open-point-2-settled) |
 | "Not now" only on the phone, 3 hours by default (AT D50, D52), no write endpoint | ["Not now"](#not-now-on-the-phone-only) |
 | Conversation: send to a project's CoS with `hive cos send`, never typed into a pane (AT D36) | [POST /phone/v1/send](#post-phonev1send) |
 | Conversation: read the thread as `hive cos thread` gives it (replies and CoS tells) | [POST /phone/v1/thread](#post-phonev1thread) |
 | Conversation: which projects can be messaged | `projects[].messageable`; [sources](#where-each-part-of-the-overview-comes-from) |
 | Access: the listener binds the tailnet address, and accepts only the app's IP, its credential and no `Origin` (AT D36, D39) | [The app listener](#the-app-listener) |
 | Access: how reads are reached (plain HTTP, ATS exception for `ts.net`, HTTPS left to the owner) | [Transport](#transport) |
-| Access: the credential, one or two (AT D37 vs D39) | [The app key](#the-app-key); [choice P1](#choices-proposed-for-the-owner-and-settled-here) |
+| Access: the credential, one or two (AT D37 vs D39) | [The app key](#the-app-key); [choice P1](#choices-decided-by-she-1137-d2-and-settled-here) |
 | Access: where replies are read | [Where replies are read](#where-replies-are-read) |
 | Access: replay | [Signed and sealed messages](#signed-and-sealed-messages) |
 | Every endpoint: method, path, request and response JSON, errors, limits | [Common rules](#common-rules-for-every-endpoint), then one section per endpoint |
-| Open point 1 (Q1) | [Q1](#she-1137-q1-where-what-needs-the-owner-comes-from-the-owner-decides) |
+| Open point 1 (Q1) | [Q1](#she-1137-q1-where-what-needs-the-owner-comes-from-answered-by-d1) |
 | Open point 2 (permission prompts) | [Sessions waiting on a permission prompt](#sessions-waiting-on-a-permission-prompt-open-point-2-settled) |
 | SHE-1135: how an lcs item is matched to a hive project | [lcs items to projects](#lcs-items-to-hive-projects) |
 | Security review of v0.2: sealed bodies, fail-closed bind, both families, lcs limit | [Signed and sealed messages](#signed-and-sealed-messages); [Which process runs the listener](#which-process-runs-the-listener); [Threat model](#threat-model); [lcs items are not authenticated](#lcs-items-are-not-authenticated) |
@@ -1135,7 +1135,7 @@ query OwnerItems($decider: String!, $after: String) {
   prompts.
 - The app offers no action on an lcs item. There are no approve or answer buttons, no links, and
   nothing is sent on a tap. The owner decides in lcs or with their CoS.
-- The owner decides Q1 with this limit stated ([Q1](#she-1137-q1-where-what-needs-the-owner-comes-from-the-owner-decides)).
+- Q1 was answered, by D1, with this limit stated ([Q1](#she-1137-q1-where-what-needs-the-owner-comes-from-answered-by-d1)).
 
 **The real fix** is outside this contract: agent-scoped lcs keys, so that a worker's key cannot
 file items as the owner's agent or with the owner as decider (SHE-1105 P4).
@@ -1191,17 +1191,18 @@ the alternative. It would do the same with more code, in Rust, and widen SHE-113
 - A manager or CoS in the owner's terminal is a Claude Code session like any other, so it is
   covered.
 
-## SHE-1137 Q1: where "what needs the owner" comes from (the owner decides)
+## SHE-1137 Q1: where "what needs the owner" comes from (answered by D1)
 
 **The question:** what puts something on the owner's list? Today the Signal relay's model decides,
 reading owner-room text. On 2026-11-26 the owner found that this was wrong. An owner room is the
 managers' channel to their CoS, and the CoS settles most questions itself (AT D17, D40). So the
 relay sent the owner decisions that were already settled (SHE-1127 D2, "why").
 
-### Recommendation: structured sources only, owner rooms never on the list
+### The answer (D1): structured sources only, owner rooms never on the list
 
-This follows the owner's direction of 2026-11-26 and SHE-1127 D2. The owner's list holds exactly
-three sources:
+SHE-1137 D1 answered Q1 with this option (decided by the CoS under AT D17 and AT D40, following
+the owner's own finding on the relay). It follows the owner's direction of 2026-11-26 and SHE-1127
+D2. The owner's list holds exactly three sources:
 
 1. **CoS tells:** what a CoS brings to the owner with `hive cos tell <project>` (SHE-1127 D2), read
    from the phone conversation ([CoS tells](#cos-tells-on-the-owners-list)).
@@ -1253,7 +1254,7 @@ This is the CoS's choice for v1, made under AT D17 (`ownerless`). There is no wr
 - A waiting session's next prompt has a new id, so "Not now" on one prompt never hides the next.
 - Nothing about "Not now" reaches the Mac. The CoS does not know an item was put off.
 
-## Choices: proposed for the owner, and settled here
+## Choices: decided by SHE-1137 D2, and settled here
 
 **Decided by the owner as SHE-1137 D2** (proposed here as P1 and P2: architectural, and departing
 from AT decisions under AT D40). D2 amends AT D36, AT D37 item 2 and AT D39.
@@ -1284,10 +1285,9 @@ from AT decisions under AT D40). D2 amends AT D36, AT D37 item 2 and AT D39.
 - **lcs items are matched to projects** through hive runs' issues ([lcs items to projects](#lcs-items-to-hive-projects)).
 - **"Not now"** is phone-only (the CoS's v1 choice under AT D17).
 
-**The owner's question:** SHE-1137 Q1. The recommendation is the structured option: CoS tells
-(SHE-1127 D2), lcs items whose decider is the owner, and sessions waiting on a prompt, with owner
-rooms as news only. It follows the owner's direction of 2026-11-26, and the work CoS records Q1's
-decision. Until then, this contract describes that option.
+**SHE-1137 Q1, answered by D1:** the structured option. CoS tells (SHE-1127 D2), lcs items whose
+decider is the owner, and sessions waiting on a prompt, with owner rooms as news only. It follows
+the owner's direction of 2026-11-26.
 
 ## Notes for SHE-1138 (Mac side)
 
