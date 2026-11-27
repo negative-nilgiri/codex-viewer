@@ -480,9 +480,12 @@ process, from this repository's backend package. It is not the viewer's backend 
   - It serves them with `uvicorn.Server(config).serve(sockets=[…])`.
   - The config turns off proxy headers and the server header, and bounds connections before
     authentication (security review M5): at most 16 at once (`limit_concurrency`), 5 seconds
-    idle keep-alive (`timeout_keep_alive`), and 16 KiB of unparsed request head
-    (`h11_max_incomplete_event_size`). uvicorn 0.52.4, the version `backend/uv.lock` locks,
-    accepts these names (security re-check).
+    idle keep-alive (`timeout_keep_alive`), and `h11_max_incomplete_event_size` of 16 KiB.
+    That last one caps only a head still incomplete: past 16 KiB without its end, h11 refuses
+    it (an unsigned 400). A larger head that arrives whole in one read, up to the 256 KiB asyncio
+    reads at a time, is parsed. What bounds a slow request is the 5-second deadline below, not a
+    size. uvicorn 0.52.4, the version `backend/uv.lock` locks, accepts these names (security
+    re-check).
   - **Unpinned peers are dropped at accept** (security review N2). uvicorn counts a connection
     toward `limit_concurrency` as soon as it is accepted, and a connection that never sends a byte
     is never timed out. So without this, 16 silent connections from any local worker lock the phone
