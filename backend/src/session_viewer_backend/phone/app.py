@@ -177,7 +177,8 @@ class PhoneApp:
         if not hmac.compare_digest(expected, signature):
             raise Refused(401, "signature_invalid")
         # Recorded only once the signature passed, so unsigned requests never fill the cache.
-        self.nonces = {n: t for n, t in self.nonces.items() if now - t < NONCE_SECONDS}
+        # Kept through NONCE_SECONDS inclusive: a request stamped +60 is valid until +120.
+        self.nonces = {n: t for n, t in self.nonces.items() if now - t <= NONCE_SECONDS}
         if nonce in self.nonces:
             raise Refused(401, "nonce_reused")
         self.nonces[nonce] = now

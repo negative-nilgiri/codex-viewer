@@ -365,7 +365,7 @@ JSON object, and nothing else:
 - the signature, compared in constant time, else 401 `signature_invalid`;
 - that the nonce has not been seen in the last 120 seconds, else 401 `nonce_reused`. A nonce is
   recorded only after its signature passed, so unauthenticated requests never fill the cache.
-  Nonces are kept in memory for 120 seconds, so the cache never grows past what that window holds;
+  Nonces are kept in memory for 120 seconds, the 120th included, so a request stamped 60 seconds ahead cannot be replayed at the window's other edge, so the cache never grows past what that window holds;
 - for a POST, that its seal opens, else 400 `seal_invalid`.
 
 **Which responses are signed and sealed:** every response to a request that came from one of the

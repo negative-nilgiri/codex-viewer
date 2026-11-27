@@ -322,6 +322,25 @@ def test_a_reused_nonce_is_refused_and_recorded_only_after_its_signature_passed(
     assert response.status_code == 200
 
 
+def test_a_request_stamped_at_the_window_edge_cannot_be_replayed_at_the_other_edge(
+    phone,
+):
+    """Stamped now + 60 is accepted now and again at now + 120 by the time check: the nonce must
+    still be known then (an integer clock, as the edges are)."""
+    client, sources, clock, _ = phone
+    nonce = b64(os.urandom(16))
+    response, _ = call(client, "GET", "/phone/v1/overview", nonce=nonce, time=NOW + 60)
+    assert response.status_code == 200
+    clock.now = NOW + 120
+    response, _ = call(client, "GET", "/phone/v1/overview", nonce=nonce, time=NOW + 60)
+    assert response.status_code == 401
+    assert opened(response, nonce)["error"] == "nonce_reused"
+    # One second later the time check refuses it anyway.
+    clock.now = NOW + 121
+    response, _ = call(client, "GET", "/phone/v1/overview", nonce=nonce, time=NOW + 60)
+    assert opened(response, nonce)["error"] == "time_skew"
+
+
 def test_the_signature_covers_the_exact_target_and_the_body(phone):
     client, *_ = phone
     nonce = b64(os.urandom(16))
