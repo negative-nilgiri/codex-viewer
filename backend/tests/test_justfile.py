@@ -433,3 +433,25 @@ def test_an_empty_run_folder_setting_counts_as_unset(folder):
     unset = just("--evaluate", "VIEWER_RUN_DIR", env=env)
     empty = just("--evaluate", "VIEWER_RUN_DIR", env={**env, "VIEWER_RUN_DIR": ""})
     assert unset.stdout == empty.stdout == str(Path(env["HOME"]) / ".hive" / "viewer")
+
+
+def test_down_names_what_a_stuck_viewer_started(folder):
+    """M5: kill -9 of run_viewer.sh alone would orphan its servers and the phone listener."""
+    require_ps()
+    env = instance(folder, "mine")
+    script = folder / "scripts" / "run_viewer.sh"
+    script.parent.mkdir()
+    script.write_text(f"trap '' TERM\nsleep 60 &\necho $! > {folder / 'child.pid'}\nwait\n")
+    viewer = subprocess.Popen(["bash", str(script)], start_new_session=True)
+    write_pid(env, viewer.pid)
+    try:
+        for _ in range(50):
+            if (folder / "child.pid").exists():
+                break
+            threading.Event().wait(0.1)
+        result = just("down", env=env)
+        child = (folder / "child.pid").read_text().strip()
+    finally:
+        end(viewer)
+    assert result.returncode == 1
+    assert f"kill -9 {viewer.pid} {child}" in result.stderr

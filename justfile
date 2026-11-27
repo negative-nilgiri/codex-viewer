@@ -131,7 +131,9 @@ down:
         fi
         sleep 0.2
     done
-    echo "The viewer (run_viewer.sh, PID $pid) didn't stop within 10 seconds. Stop it with: kill -9 $pid" >&2
+    # kill -9 of run_viewer.sh alone would orphan what it started: uvicorn, vite and the phone listener.
+    descendants() { local child; for child in $(pgrep -P "$1"); do echo "$child"; descendants "$child"; done; }
+    echo "The viewer (run_viewer.sh, PID $pid) didn't stop within 10 seconds. Stop it and what it started with: kill -9 $pid $(descendants "$pid" | tr '\n' ' ')" >&2
     exit 1
 
 # Rebuild the frontend and restart the viewer in the background.
