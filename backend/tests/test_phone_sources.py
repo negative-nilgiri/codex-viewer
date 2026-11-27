@@ -235,10 +235,21 @@ class FakeLcs:
         if "viewer" in request["query"]:
             return json.dumps({"data": {"viewer": {"id": "user-1"}}}).encode()
         if "SubIssues" in request["query"]:
-            children = {"i-3000": [{"identifier": "SHE-2050"}]}.get(
-                request["variables"]["parent"], []
-            )
-            return json.dumps({"data": {"issues": {"nodes": children}}}).encode()
+            # i-3000's sub-issues come in two pages; the hive run is on the second.
+            pages = {
+                "i-3000": [[{"identifier": "SHE-2999"}], [{"identifier": "SHE-2050"}]]
+            }
+            pages = pages.get(request["variables"]["parent"], [[]])
+            page = int(request["variables"]["after"] or 0)
+            more = page + 1 < len(pages)
+            connection = {
+                "nodes": pages[page],
+                "pageInfo": {
+                    "hasNextPage": more,
+                    "endCursor": str(page + 1) if more else None,
+                },
+            }
+            return json.dumps({"data": {"issues": connection}}).encode()
         page = int(request["variables"]["after"] or 0)
         more = page + 1 < self.pages
         connection = {
@@ -784,7 +795,8 @@ def test_sub_issues_are_read_once_per_issue_in_a_build(tmp_path):
     assert [i["project"] for i in overview["needs"] if i["kind"] == "question"] == [
         "lantern"
     ] * 3
-    assert sum("SubIssues" in request["query"] for _, _, request in fake.calls) == 1
+    # One issue, read once, in its two pages.
+    assert sum("SubIssues" in request["query"] for _, _, request in fake.calls) == 2
 
 
 def test_past_the_lcs_budget_the_remaining_items_have_no_project(tmp_path, monkeypatch):

@@ -1041,8 +1041,8 @@ manager's check of 2026-11-26).
   `pageInfo.hasNextPage` is true. The listener stops at 250 items and adds a warning.
 - **Sub-issues** (for [lcs items to projects](#lcs-items-to-hive-projects)): `Issue` has no
   children field. The listener reads them with `issues(filter: {parent: {id: {eq: <id>}}})`, the
-  parent's id coming from the item's `issue { id }`. Each issue's sub-issues are read once per
-  build, however many items it has.
+  parent's id coming from the item's `issue { id }`, paged like the items (`first: 50`, then
+  `after`). Each issue's sub-issues are read once per build, however many items it has.
 
 The query:
 

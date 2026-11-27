@@ -47,8 +47,11 @@ query OwnerItems($decider: String!, $after: String) {
 }
 """
 SUB_ISSUES = """
-query SubIssues($parent: ID!) {
-  issues(first: 50, filter: {parent: {id: {eq: $parent}}}) { nodes { identifier } }
+query SubIssues($parent: ID!, $after: String) {
+  issues(first: 50, after: $after, filter: {parent: {id: {eq: $parent}}}) {
+    nodes { identifier }
+    pageInfo { hasNextPage endCursor }
+  }
 }
 """
 
@@ -215,11 +218,20 @@ class Lcs:
             after = info["endCursor"]
 
     def sub_issues(self, issue_id):
-        issues = self.query(SUB_ISSUES, {"parent": issue_id}).get("issues")
-        return [
-            node.get("identifier")
-            for node in records(issues if isinstance(issues, dict) else None, "nodes")
-        ]
+        """Every direct sub-issue's identifier, page after page; the build's lcs time bounds it."""
+        identifiers, after = [], None
+        while True:
+            page = self.query(SUB_ISSUES, {"parent": issue_id, "after": after}).get(
+                "issues"
+            )
+            nodes = records(page if isinstance(page, dict) else None, "nodes")
+            identifiers += [node.get("identifier") for node in nodes]
+            info = page.get("pageInfo") or {}
+            if info.get("hasNextPage") is not True or not isinstance(
+                info.get("endCursor"), str
+            ):
+                return identifiers
+            after = info["endCursor"]
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
