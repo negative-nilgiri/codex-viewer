@@ -701,7 +701,8 @@ POST /phone/v1/send       a message for a project's CoS, through hive cos send (
   body is sealed, and every answer to the phone is signed.
 - `scripts/run_viewer.sh` starts it only when `VIEWER_PHONE_BIND`,
   `VIEWER_PHONE_BIND6`, `VIEWER_PHONE_PEER` and `VIEWER_PHONE_PEER6` are all set
-  in `.env`, each in its canonical form (as `tailscale ip` prints it). It binds
+  in `.env`, each in its canonical form (as `tailscale ip` prints it). When only some
+  are set, it does not start, and `just health` names the missing ones (and passes). It binds
   both addresses or neither, for up to 30 seconds, and its exit never stops the
   viewer.
 - When it is not serving, a macOS notification says so, and `just health` and

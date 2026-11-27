@@ -1,12 +1,22 @@
 #!/usr/bin/env bash
-# Exit 0 when the phone listener is not configured, or when it serves: the PID in VIEWER_PHONE_STATE
+# Exit 0 when the phone listener is not configured (saying which variables are missing when only
+# some are set), or when it serves: the PID in VIEWER_PHONE_STATE
 # is alive, and lsof shows that PID, and nothing else, listening on VIEWER_PHONE_PORT, on exactly
 # the Mac's two tailnet addresses. The state file alone proves nothing: a killed listener leaves
 # `serving` behind (docs/phone-api.md, N1). Otherwise say why, list what listens on the port, and
 # exit 1. `just health` and `just up` run it after the viewer's own check; with `wait`, it first waits up
 # to 40 seconds while the listener is starting (its binds retry for 30).
 set -eu -o pipefail
-if [[ -z ${VIEWER_PHONE_BIND:-} || -z ${VIEWER_PHONE_BIND6:-} || -z ${VIEWER_PHONE_PEER:-} || -z ${VIEWER_PHONE_PEER6:-} ]]; then
+missing=()
+for name in VIEWER_PHONE_BIND VIEWER_PHONE_BIND6 VIEWER_PHONE_PEER VIEWER_PHONE_PEER6; do
+    [[ -n ${!name:-} ]] || missing+=("$name")
+done
+if (( ${#missing[@]} == 4 )); then
+    exit 0
+fi
+if (( ${#missing[@]} > 0 )); then
+    # Some set, some not: run_viewer.sh starts no listener. Say which, by name only, never a value.
+    echo "The phone listener is not configured, so it does not run: ${missing[*]} not set."
     exit 0
 fi
 port=$VIEWER_PHONE_PORT

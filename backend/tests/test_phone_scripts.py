@@ -95,9 +95,28 @@ def stop():
 
 
 def test_nothing_to_check_when_the_listener_is_not_configured(tmp_path):
-    done = check(tmp_path, 1, VIEWER_PHONE_PEER6="")
+    unset = {
+        name: ""
+        for name in (
+            "VIEWER_PHONE_BIND",
+            "VIEWER_PHONE_BIND6",
+            "VIEWER_PHONE_PEER",
+            "VIEWER_PHONE_PEER6",
+        )
+    }
+    done = check(tmp_path, 1, **unset)
+    assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
+
+
+def test_a_partial_configuration_is_named_but_passes(tmp_path):
+    """1 to 3 of the 4 set: no listener starts, and health says which are missing, names only."""
+    done = check(tmp_path, 1, VIEWER_PHONE_BIND6="", VIEWER_PHONE_PEER6="")
     assert done.returncode == 0
-    assert done.stderr == ""
+    assert done.stdout == (
+        "The phone listener is not configured, so it does not run: "
+        "VIEWER_PHONE_BIND6 VIEWER_PHONE_PEER6 not set.\n"
+    )
+    assert "127.0.0.1" not in done.stdout and "100.101.0.2" not in done.stdout
 
 
 def test_the_listener_alone_on_both_addresses_passes(tmp_path, stop):
