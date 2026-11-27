@@ -1,6 +1,6 @@
 # The iPhone app's API on the work Mac (SHE-1137)
 
-Version: **v0.6** (draft: what building the Mac side settled, SHE-1138)
+Version: **v0.6**: what SHE-1138 settled while building the Mac side (decisions in F2422)
 
 ## Changelog
 
@@ -166,7 +166,7 @@ for them.
 
 ### The app listener
 
-**Proposed, for the owner (P1):** one process serves **every** endpoint of this contract. It
+**Decided (P1, accepted by the owner as SHE-1137 D2):** one process serves **every** endpoint of this contract. It
 handles reads as well as sends. AT D36 and D39 call it the "send-only listener". Here it becomes
 the **app listener**: it serves only the app, and it is still the only way to send.
 
@@ -217,8 +217,9 @@ flows. Phone text reaches the CoS's transcript through `hive cos inbox`, and the
 that transcript to any local process until SHE-1100 is installed (F2093). The order of SHE-1138
 after SHE-1100 stays.
 
-**If the owner rejects P1,** the same endpoints move under the viewer's `/api/phone/v1/`, reached
-through `tailscale serve`. The app then carries two credentials: the viewer's token for reads
+**The fallback, not taken (D2 accepted P1):** the same endpoints would have moved under the
+viewer's `/api/phone/v1/`, reached through `tailscale serve`. The app would then have carried two
+credentials: the viewer's token for reads
 (AT D37) and the app key for sends. The message format does not change. **The cost:** these routes
 gather every project's report line, every lcs item for the owner and every thread, and behind
 the viewer their only guard is the viewer's token, which a worker can steal today. So under the
@@ -1231,15 +1232,14 @@ This is the CoS's choice for v1, made under AT D17 (`ownerless`). There is no wr
 
 ## Choices: proposed for the owner, and settled here
 
-**Proposed, for the owner** (architectural, or departing from an AT decision under AT D40). The
-work CoS brings these to the owner. Until then, this contract describes them as if accepted, so
-that both sides can build.
+**Decided by the owner as SHE-1137 D2** (proposed here as P1 and P2: architectural, and departing
+from AT decisions under AT D40). D2 amends AT D36, AT D37 item 2 and AT D39.
 
 - **P1. One app listener serves every app endpoint (reads, the thread, sends), with the app key
   as the app's only credential.** It amends AT D37 item 2 ("the native app will carry the same
   credential" as the viewer), and the "send-only" wording of AT D36 item 1 and AT D39. The
   listener stays the only sender, accepts only the app, and keeps every D36 and D39 check. It does
-  not lift AT D37 item 3. If it is rejected, see the fallback under [The app listener](#the-app-listener).
+  not lift AT D37 item 3. The fallback it replaced is under [The app listener](#the-app-listener).
 - **P2. Replies are read on the app listener, not on the viewer.** This is a consequence of P1,
   listed apart because SHE-1137 asks for it apart. It amends the same decisions as P1.
 
