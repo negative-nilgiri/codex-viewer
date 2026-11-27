@@ -227,9 +227,15 @@ def silent(address, port, count):
 
 
 def closed_by_peer(connection, wait):
-    connection.settimeout(wait)
+    """Whether the server closes the connection within wait seconds. Bytes still in flight, such
+    as the rest of an answer read in part, are read past."""
+    deadline = time.monotonic() + wait
     try:
-        return connection.recv(1) == b""
+        while (left := deadline - time.monotonic()) > 0:
+            connection.settimeout(left)
+            if connection.recv(4096) == b"":
+                return True
+        return False
     except ConnectionResetError:
         return True
     except TimeoutError:
