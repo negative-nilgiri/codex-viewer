@@ -236,8 +236,9 @@ viewer's `/api/phone/v1/`, reached through `tailscale serve`. The app would then
 credentials: the viewer's token for reads
 (AT D37) and the app key for sends. The message format does not change. **The cost:** these routes
 gather every project's report line, every lcs item for the owner and every thread, and behind
-the viewer their only guard is the viewer's token, which a worker can steal today. So under the
-fallback they ship only once SHE-1100's blocker B1 is closed (security review S6).
+the viewer their only guard would have been SHE-1100's token, which a worker could then steal
+(SHE-1100's blocker B1). So under the fallback they would have shipped only once B1 was closed
+(security review S6). SHE-1100 is now shelved (AT D61), so the viewer has no guard at all.
 
 ### Transport
 
@@ -260,8 +261,8 @@ fallback they ship only once SHE-1100's blocker B1 is closed (security review S6
 ### The app key
 
 - **One credential: the app key**, used for every endpoint (part of P1; it amends AT D37's "the
-  native app will carry the same credential" as the viewer). The app never holds the viewer's
-  token.
+  native app will carry the same credential" as the viewer). The app never uses the viewer,
+  which has no credential (AT D61).
 - **What it is:** 32 random bytes, written as base64url without padding (43 characters). Example
   of the shape only, obviously fake: `EXAMPLE-KEY-NOT-REAL-xxxxxxxxxxxxxxxxxxxxx`.
 - **Two working keys come from it**, derived on both sides with HKDF-SHA256 (RFC 5869):
@@ -1282,8 +1283,9 @@ from AT decisions under AT D40). D2 amends AT D36, AT D37 item 2 and AT D39.
 - **P1. One app listener serves every app endpoint (reads, the thread, sends), with the app key
   as the app's only credential.** It amends AT D37 item 2 ("the native app will carry the same
   credential" as the viewer), and the "send-only" wording of AT D36 item 1 and AT D39. The
-  listener stays the only sender, accepts only the app, and keeps every D36 and D39 check. It does
-  did not lift AT D37 item 3; AT D61 later did. The fallback it replaced is under [The app listener](#the-app-listener).
+  listener stays the only sender, accepts only the app, and keeps every D36 and D39 check. It did
+  not lift AT D37 item 3; AT D61 later did. The fallback it replaced is under
+  [The app listener](#the-app-listener).
 - **P2. Replies are read on the app listener, not on the viewer.** This is a consequence of P1,
   listed apart because SHE-1137 asks for it apart. It amends the same decisions as P1.
 
