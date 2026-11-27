@@ -722,7 +722,10 @@ output that is not the expected JSON, is 502 with a short `detail`; deck's
 stderr goes only to the backend log. `VIEWER_DECK` names the command: the
 justfile defaults it to `~/.cargo/bin/deck` (where deck's `just install` puts
 it), since `just up` may not have that directory on its PATH; without the
-justfile the default is `deck` on the PATH.
+justfile the default is `deck` on the PATH. The phone listener runs deck too,
+and two more commands named the same way: `VIEWER_HIVE` (justfile default
+`~/.cargo/bin/hive`, else `hive` on the PATH) and `VIEWER_CLAUDE` (justfile
+default `~/.local/bin/claude`, else `claude` on the PATH), for `claude agents`.
 
 ```text
 GET  /api/health
