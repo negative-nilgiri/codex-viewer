@@ -51,7 +51,7 @@ time.sleep(600)' "$@" >/dev/null 2>&1 &
     sleep 0.5
 }
 
-echo "== 1. The whole test suite, with the pty, ps and Unix socket tests that skip in the sandbox"
+echo "== 1. The whole test suite, with the pty and ps tests that skip in the sandbox"
 (cd backend && uv run --frozen --group dev pytest -q -rs tests) > "$dir/pytest.log" 2>&1
 status=$?
 tail -n 8 "$dir/pytest.log"
