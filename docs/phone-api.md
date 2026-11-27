@@ -965,7 +965,7 @@ All commands run as the owner (see [Which process runs the listener](#which-proc
 
 | Part | Source |
 |---|---|
-| The project list | `hive projects --json`: a list of objects in hive's order, each with a `project` key. A hive without `--json`, or another shape, is a source failure (502 `source_failed`), never a fallback to the text table. A name that is not a plain name (letters, digits, `.`, `_`, `-`, not starting with `-`) is refused the same way. |
+| The project list | `hive projects --json`: a list of objects in hive's order, each with a `project` key. A hive without `--json`, or another shape, is a source failure (502 `source_failed`), never a fallback to the text table. An entry whose name is not a plain name (letters, digits, `.`, `_`, `-`, not starting with `-`) is left out, with one warning in the listener's log, and the other projects still work. |
 | `report` | `hive room owner --project <p> --peek --json` (moves no read mark, so the CoS's wake still fires). Take the newest message whose `from` is `run <n>` and whose text does not start with `hive: `. |
 | `running[]` | `deck now --json`: the `mid_turn` entries whose `run.project` is the project. `mid_turn` has no issue: `issue` and `title` come from the `sessions[]` entry with the same `session_id`, `title` falling back to that issue, both `null` when there is none. |
 | `messageable` | The list of projects with a recorded CoS (from `hive cos start`). **SHE-1138 adds it to hive**, with a JSON form, for example `hive cos list --json` → `[{"project": "deck"}]`. Session ids are not needed and not returned. |

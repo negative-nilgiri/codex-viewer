@@ -259,9 +259,16 @@ class Sources:
             for item in records(run_json([self.hive, "projects", "--json"]))
         ]
         # Each name becomes one argument of hive commands: never one that reads as an option.
-        if not all(isinstance(name, str) and PROJECT.fullmatch(name) for name in names):
-            raise SourceError("hive projects printed an unexpected project")
-        return names
+        # One such name is left out, so that the other projects still work.
+        kept = [
+            name for name in names if isinstance(name, str) and PROJECT.fullmatch(name)
+        ]
+        if len(kept) < len(names):
+            logger.warning(
+                "hive projects listed %s project names that are not plain names: left out",
+                len(names) - len(kept),
+            )
+        return kept
 
     def messageable(self):
         listed = records(run_json([self.hive, "cos", "list", "--json"]))

@@ -668,10 +668,7 @@ def test_hive_projects_failing_fails_the_overview(tmp_path):
     [
         " project | runs\n---------+-----\n deck    |    1\n",
         '{"projects": []}',
-        '[{"name": "deck"}]',
-        '[{"project": "-x"}]',
-        '[{"project": "deck; rm"}]',
-        '[{"project": 1}]',
+        '[["deck"]]',
     ],
 )
 def test_hive_projects_without_its_json_shape_fails_without_reading_text(
@@ -681,6 +678,21 @@ def test_hive_projects_without_its_json_shape_fails_without_reading_text(
     sources, _ = make_sources(tmp_path, {**ANSWERS, "projects --json": printed})
     with pytest.raises(SourceError):
         sources.projects()
+
+
+def test_a_project_name_that_is_not_plain_is_left_out_and_the_others_still_work(
+    tmp_path, caplog
+):
+    odd = [{"project": "-x"}, {"project": "deck; rm"}, {"project": 1}, {"name": "deck"}]
+    answers = {**ANSWERS, "projects --json": PROJECTS[:1] + odd + PROJECTS[1:]}
+    sources, log = make_sources(tmp_path, answers)
+    assert sources.projects() == ["lantern", "deck", "meadow"]
+    assert caplog.text.count("4 project names that are not plain names") == 1
+    overview = sources.overview()
+    assert [p["project"] for p in overview["projects"]] == ["lantern", "deck", "meadow"]
+    assert not any(
+        "-x" in call["argv"] or "deck; rm" in call["argv"] for call in calls(log)
+    )
 
 
 def test_hive_projects_in_its_order(tmp_path):
