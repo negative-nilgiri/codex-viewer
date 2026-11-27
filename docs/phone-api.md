@@ -18,8 +18,10 @@ Version: **v0.6**: what SHE-1138 settled while building the Mac side (decisions 
   - N2 is built and tested: uvicorn's h11 protocol, subclassed, closes an unpinned peer's
     connection at accept, and a connection whose request, head and body, is not whole within
     5 seconds.
-  - The listener's state file is in the viewer's private run folder, not in `data/`, so the PID
-    `just health` trusts cannot be written by a worker. It can also say `starting`.
+  - The listener's state file is in the viewer's run folder, `~/.hive/viewer` by default, not in
+    `data/`. hive's sandbox denies workers writes under `~/.hive`, so they cannot write the PID
+    `just health` trusts; the folder's mode 0700 keeps out other users only, since workers run as
+    the owner (F2524). It can also say `starting`.
   - A thread over the 6 MiB envelope cap loses messages from its far end, with `truncated: true`.
     Any other answer over the cap is a 502.
   - `running[]`'s `issue` and `title` come from deck's matching session: `mid_turn` has no issue.
@@ -555,8 +557,10 @@ process, from this repository's backend package. It is not the viewer's backend 
   - At start, the listener tries to bind both addresses for up to 30 seconds, once a second.
     Then it exits with an error. It never serves one family without the other.
   - It writes its state (`serving` with its PID, or `not serving` with why: the port is held, the
-    address is missing) to `VIEWER_PHONE_STATE`, `phone.state` in the viewer's private 0700 run
-    folder (`VIEWER_RUN_DIR`, `~/.hive/viewer`), so no worker can write the PID it records (F2405).
+    address is missing) to `VIEWER_PHONE_STATE`, `phone.state` in the viewer's 0700 run folder
+    (`VIEWER_RUN_DIR`, `~/.hive/viewer`). Workers cannot write the PID it records there because
+    hive's sandbox denies them writes under `~/.hive` (F2405); the mode keeps out other users only,
+    since workers run as the owner (F2524).
     `scripts/run_phone.sh` writes `starting` before it starts the listener. **That file is a hint only**
     (security review N1): a listener killed without warning leaves it saying `serving`.
   - `just up` and `just health` pass only when all of these hold:

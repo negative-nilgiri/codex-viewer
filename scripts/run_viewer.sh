@@ -14,8 +14,9 @@ locked=
 # refused start, or a run that lost a race for the file, leaves a live viewer's alone.
 trap 'kill $api $web $phone 2>/dev/null || true; wait; [[ -z $locked ]] || rmdir "$VIEWER_RUN_DIR/start.lock" 2>/dev/null || true; if [[ -n $viewer_pid_file && $(cat "$viewer_pid_file" 2>/dev/null) == "$$" ]]; then rm -f "$viewer_pid_file"; fi' EXIT
 trap 'exit' INT TERM HUP
-# The run folder holds this instance's PID file and the phone listener's state, trusted only because
-# no one else can write it (F2413). stat -f is macOS's.
+# The run folder holds this instance's PID file and the phone listener's state (F2413). The mode keeps
+# out other users; workers run as the owner, and hive's sandbox denying writes under ~/.hive, the
+# default folder, keeps them out (F2524). stat -f is macOS's.
 (umask 077 && mkdir -p "$VIEWER_RUN_DIR")
 if [[ $(stat -f '%u %Lp' "$VIEWER_RUN_DIR") != "$(id -u) 700" ]]; then
     echo "The run folder $VIEWER_RUN_DIR must be yours with mode 0700: keep VIEWER_RUN_DIR in a private folder such as ~/.hive/viewer." >&2

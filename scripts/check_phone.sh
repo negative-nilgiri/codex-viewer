@@ -32,7 +32,8 @@ if [[ ${1:-} == wait ]]; then
         sleep 0.5
     done
 fi
-# Trusted only in this instance's run folder, which no worker can write (F2405).
+# Trusted only in this instance's run folder: the mode keeps out other users, hive's sandbox keeps
+# workers out of ~/.hive (F2405, F2524).
 if [[ $(stat -f '%u %Lp' "$(dirname "$VIEWER_PHONE_STATE")" 2>/dev/null) != "$(id -u) 700" ]]; then
     fail "its state file's folder $(dirname "$VIEWER_PHONE_STATE") is not yours with mode 0700."
 fi
