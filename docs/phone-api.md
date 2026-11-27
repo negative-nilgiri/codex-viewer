@@ -32,6 +32,10 @@ Version: **v0.6**: what SHE-1138 settled while building the Mac side (decisions 
     listener checks it all the same.
   - An overview build can take up to about 25 seconds, not 12: the owner rooms and threads are
     read once `hive projects` has answered. lcs, read meanwhile, has 20 seconds in all.
+  - No sandbox can keep a worker off the phone listener's port (SHE-1145 D1): `allowLocalBinding`
+    and macOS Seatbelt cannot express "loopback only". The defence is the app refusing every
+    response not sealed and signed with its key; a squatter can deny service, not deceive. The
+    earlier "fixed at the source" follow-up for the daemon team is withdrawn.
 - **v0.5** (2026-11-26): the sealed-envelope test vector, and six clarifications settled with the
   laptop side (SHE-1138). **No route, field or error code changes.** The clarifications pin down
   behaviour v0.4 left open, so an app built strictly from v0.4 may need to adjust to them.
@@ -615,7 +619,7 @@ process, from this repository's backend package. It is not the viewer's backend 
 | A local worker | Binds the wildcard address on port 41732 while the listener runs | It gets only loopback traffic, which the listener never uses (shown, T1) |
 | A local worker | Binds the listener's exact address while it runs | "Address already in use", as long as the listener never sets `SO_REUSEPORT`, which the contract forbids (shown, T2 and T3) |
 | A local worker | Binds the IPv6 side of the port while the listener runs | The listener holds the Mac's IPv6 tailnet address too. A bind on that exact address fails with every socket option, as for IPv4 (shown by the re-check). A wildcard `[::]` bind with reuse options gets no tailnet traffic, as T1 showed for IPv4. This closes T6 and M4. |
-| A worker that took port 41732 while the listener was down (a restart race, shown, T4) | Reads the app's requests; answers with made-up data | It sees when the app calls, which of the three paths, and the rough body sizes. It reads no text, no project and no item: bodies are sealed. It cannot replay (address pin, nonce, 60-second window), and its answers fail the app's check, which tells the owner not to resend. The listener's failed bind is shown to the owner (`just up` and `just health` fail), so the squatter does not keep the port unnoticed. |
+| A worker that took port 41732 while the listener was down (a restart race, shown, T4) | Reads the app's requests; answers with made-up data | It sees when the app calls, which of the three paths, and the rough body sizes. It reads no text, no project and no item: bodies are sealed. It cannot replay (address pin, nonce, 60-second window), and its answers fail the app's check, which tells the owner not to resend. No sandbox keeps a worker off the port (SHE-1145 D1), so the defence is the app refusing every response not sealed and signed with its key: the squatter can deny service but not deceive. The listener's failed bind is shown to the owner (`just up` and `just health` fail), so the squatter does not keep the port unnoticed. |
 | Another tailnet device | Calls any endpoint | Closed at accept. WireGuard stops it from spoofing the phone's address (by design, not tested: T8). |
 | A web page in Safari on the phone (same address) | POST, or a cross-origin fetch | 403 `origin_refused` |
 | The same page | A plain navigation or `<img>` GET (no `Origin`) | 401 `signature_missing`, unsigned. It also cannot read a cross-origin response: the listener sends no CORS headers. |
@@ -629,12 +633,11 @@ process, from this repository's backend package. It is not the viewer's backend 
 | A manager or the CoS (unsandboxed, the owner's user) | Reads the keychain item, or runs `hive cos send` itself | Not stopped: out of scope, as in AT P13 and AT D37 |
 | A worker | Reads the phone conversation through the viewer (the CoS's transcript) | Open until SHE-1100 (F2093); hence AT D37 item 3 |
 
-**Fixed at the source, outside this contract:** hive's worker sandbox sets
-`allowLocalBinding: true` (`hive/src/domain/options.rs`), so workers can bind the Mac's tailnet
-addresses at all. A rule refusing workers any bind except loopback would close the port squatting
-above (T4, T6) at its source. It is a follow-up for the daemon team (see
-[Notes for SHE-1138](#notes-for-she-1138-mac-side)). Whether Claude Code's sandbox can limit binds
-by address is not checked.
+**No sandbox keeps a worker off the port (SHE-1145 D1):** neither Claude Code's
+`allowLocalBinding` nor macOS Seatbelt can express "loopback only", so a worker's sandbox cannot be
+made to refuse every bind except loopback. The threat of a program holding the port (T4, T6) is met
+on the app's side: the app refuses every response that is not sealed and signed with its own key.
+A squatter can still hold the port. That is a denial of service the app shows, not prevents.
 
 The security pass of SHE-1138 runs every row it can, plus the new read endpoints' reach: they
 gather every project's owner room and lcs items, so their only door must be the listener.
@@ -1323,11 +1326,11 @@ the owner's direction of 2026-11-26.
 - **Configuration:** `VIEWER_PHONE_BIND`, `VIEWER_PHONE_BIND6`, `VIEWER_PHONE_PEER`,
   `VIEWER_PHONE_PEER6` and `VIEWER_PHONE_PORT` in `.env` (gitignored), with `.env.example`
   showing the names only, never real addresses.
-- **A follow-up for the daemon team, not SHE-1138's scope:** hive's worker sandbox sets
-  `allowLocalBinding: true` (`hive/src/domain/options.rs`), which lets workers bind the Mac's
-  tailnet addresses. Refusing workers every bind except loopback would close port squatting at
-  its source (security review B1, "alternatives"). Whether Claude Code's sandbox can limit binds
-  by address is not checked.
+- **No sandbox rule keeps workers off the port (SHE-1145 D1):** neither Claude Code's
+  `allowLocalBinding` nor macOS Seatbelt can express "loopback only", so there is no follow-up for
+  the daemon team. A program holding the port is met on the app's side: the app refuses every
+  response not sealed and signed with its own key. A squatter can still hold the port, which is a
+  denial of service the app shows, not prevents.
 - **Tests:**
   - the peer, `Origin` and signature checks in that order;
   - a stale time and a reused nonce;
