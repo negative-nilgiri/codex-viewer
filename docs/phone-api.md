@@ -11,6 +11,10 @@ Version: **v0.6**: what SHE-1138 settled while building the Mac side (decisions 
   - A CoS tell stays on the owner's list until a later row of its thread settles it
     (`hive cos settle`, SHE-1142, F2342), no longer until the owner next writes. A settle row is
     never an item itself.
+  - A known limit, stated: anything at the phone's address, without the app key, can deny the
+    app service by holding or reopening stalled requests (F2457). It reads and sends nothing.
+    Closing it would need a separately signed request head, a wire-format change left to the
+    owner. A connection whose answers go unread for 5 seconds is dropped (F2455).
   - N2 is built and tested: uvicorn's h11 protocol, subclassed, closes an unpinned peer's
     connection at accept, and a connection whose request, head and body, is not whole within
     5 seconds.
@@ -459,6 +463,18 @@ that does not open):
   and the rough size of each body. It can refuse service. It cannot read, forge or replay. A
   failed bind is shown to the owner ([Which process runs the listener](#which-process-runs-the-listener)),
   so the squatter does not keep the port unnoticed.
+- **Denial of service from the phone's address (F2457).** Anything that sends from the phone's
+  pinned address, without the app key, can keep the app from being served. It opens up to 15
+  requests and stalls them, reopening each one the listener closes. The listener reads the
+  signature only once a request has fully arrived, and each request holds one of the 16 slots
+  until then.
+  - Nothing is read, forged or sent: the attacker never gets past the signature, and the app sees
+    an unsigned 503 or a timeout, an unchecked answer.
+  - On the owner's phone, it takes a malicious app. On the Mac, it takes the phone's address,
+    which WireGuard gives only to the phone.
+  - The fix that would close it is a request head signed apart from the body, checked before a
+    request takes a slot. It changes the v0.6 wire format for both sides, so it is the owner's
+    call and not taken in v0.6.
 
 ### Where replies are read
 
@@ -500,14 +516,17 @@ process, from this repository's backend package. It is not the viewer's backend 
     - The same subclass starts a deadline when the connection is made, and again after each
       response: if the whole request, head and body, has not arrived within 5 seconds, the
       connection is closed. A request that has fully arrived is left alone while the listener
-      answers it. Without the body in the deadline, anything at the phone's address could hold
-      15 slots with bodies that never finish, before any signature check, and lock the phone out
-      (F2438).
+      answers it. A connection whose answers go unread for 5 seconds (its writes paused by flow
+      control) is dropped too (F2455).
+    - These deadlines bound each connection, not the number of them. Anything at the phone's
+      address can still deny the app service by holding or reopening stalled requests: see the
+      [known limit](#signed-and-sealed-messages) on denial of service (F2457).
     - **Built and tested (v0.6):** 16 silent connections from a local process leave the phone's
       request answered, and the same test against uvicorn's own h11 protocol gets 503. A silent
       connection, a half-sent head, a half-sent second head on a kept-alive connection, and 15
       half-sent bodies from the pinned address are all closed after 5 seconds, and the phone's
-      request is then answered.
+      request is then answered. So are 15 connections that pipeline requests and never read the
+      answers, within 8 seconds.
 - **Never `SO_REUSEPORT`** (security review S2). With it, a worker can bind the same address and
   port while the listener runs, and take every connection (shown, T3). The sockets may set
   `SO_REUSEADDR`, as uvicorn does; that lets no one bind the same address (shown, T2). No uvicorn
@@ -596,9 +615,9 @@ process, from this repository's backend package. It is not the viewer's backend 
 | Another tailnet device | Calls any endpoint | Closed at accept. WireGuard stops it from spoofing the phone's address (by design, not tested: T8). |
 | A web page in Safari on the phone (same address) | POST, or a cross-origin fetch | 403 `origin_refused` |
 | The same page | A plain navigation or `<img>` GET (no `Origin`) | 401 `signature_missing`, unsigned. It also cannot read a cross-origin response: the listener sends no CORS headers. |
-| Another app on the phone | Calls any endpoint | 401: it has no app key (the iOS keychain is per app) |
+| Another app on the phone | Calls any endpoint | 401: it has no app key (the iOS keychain is per app). **Not stopped:** by holding or reopening stalled requests it can deny the app service; it reads and sends nothing ([known limit](#signed-and-sealed-messages), F2457) |
 | Anyone | Replays a captured request | Refused: wrong address, or `nonce_reused`, or `time_skew` |
-| A local worker | Opens many connections before authentication | Each is closed at accept, before it counts toward the 16-connection limit, so it cannot lock the phone out (N2's fix, tested in SHE-1138). Without that fix, 16 silent connections lock the phone out with an unsigned 503, while `just health` passes (shown by the re-check). |
+| A local worker | Opens many connections before authentication | Each is closed at accept, before it counts toward the 16-connection limit, so a local worker cannot lock the phone out (N2's fix, tested in SHE-1138). Something at the phone's own address still can: the [known limit](#signed-and-sealed-messages) (F2457). Without that fix, 16 silent connections lock the phone out with an unsigned 503, while `just health` passes (shown by the re-check). |
 | A worker | Files an lcs proposal or question with the owner as decider | **Not stopped: a known limit.** It shows on the owner's list as an lcs item. See [lcs items are not authenticated](#lcs-items-are-not-authenticated) (security review S3). |
 | The owner, by mistake | Runs `just phone-key` through an agent | Refused by the command (S5) |
 | A misconfiguration | The phone's pin set to the Mac's own address | The listener refuses to start (M1) |
