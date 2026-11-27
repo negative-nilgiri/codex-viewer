@@ -1344,8 +1344,8 @@ the owner's direction of 2026-11-26.
   - a tell on the list until a settle row names it, whatever the owner wrote; replies and settle
     rows never on the list; an owner-room post never on the list;
   - `unknown_project` reaching no command.
-- **`README.md`'s "HTTP API"** gains the listener's routes once they are built. Until then, it
-  links here as the planned contract.
+- **`README.md`'s "HTTP API"** lists the listener's three routes and its rules under "The iPhone
+  app's listener", and links here for the contract.
 
 ## Notes for SHE-1139 (the app)
 
