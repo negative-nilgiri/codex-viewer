@@ -111,6 +111,33 @@ def test_the_phone_settings_of_the_environment_and_of_a_dotenv_never_reach_the_t
     assert "phone: 100.101.0.1 fd7a:115c:a1e0::2" in unguarded.stdout
 
 
+def test_tailscale_serve_checks_the_viewer_not_the_phone_listener(folder, tmp_path):
+    """F2441: a phone listener that is not serving fails just health, but never keeps the viewer
+    from being served. The real justfile, in a stub checkout whose viewer runs and answers and
+    whose phone check fails."""
+    checkout = stub_checkout(
+        tmp_path, viewer_pid="echo 1", check_phone="echo phone down >&2; exit 1"
+    )
+    stub = folder / "bin" / "tailscale"
+    stub.parent.mkdir()
+    stub.write_text(f'#!/bin/sh\necho "$@" >> {folder / "tailscale.args"}\n')
+    stub.chmod(0o755)
+    server = healthy_server()
+    port = server.server_address[1]
+    env = viewer_env(
+        folder, PATH=f"{stub.parent}:{os.environ['PATH']}", VIEWER_PORT=str(port)
+    )
+    try:
+        health = just("health", env=env, justfile=checkout / "justfile")
+        served = just("tailscale-serve", env=env, justfile=checkout / "justfile")
+    finally:
+        stop(server)
+    assert health.returncode != 0
+    assert "phone down" in health.stderr
+    assert served.returncode == 0, served.stderr
+    assert (folder / "tailscale.args").read_text() == f"serve --bg --http=80 {port}\n"
+
+
 def run_viewer(env):
     return subprocess.run(
         [str(REPOSITORY / "scripts" / "run_viewer.sh")],

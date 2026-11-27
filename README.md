@@ -145,7 +145,8 @@ the open session to follow new messages.
 - `just serve` runs the same thing in the current terminal until Ctrl-C.
 - Vite accepts `*.ts.net` host names, so `just tailscale-serve` (port 80 of the
   tailnet name → `VIEWER_PORT`) reaches the running viewer from a phone on the
-  tailnet. It refuses to start when the viewer isn't answering.
+  tailnet. It refuses to start when the viewer isn't answering, but not when
+  only the phone listener is down, whose state never stops the viewer.
 
 After changing `.env`, `config/sources.toml`, or the application code, run
 `just restart`.

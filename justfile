@@ -145,18 +145,24 @@ open:
     open "http://127.0.0.1:$VIEWER_PORT"
 
 # Serve the running viewer to the tailnet over plain HTTP (the tailnet has no HTTPS certificates).
-tailscale-serve: health
+tailscale-serve: viewer-health
     @tailscale serve --bg --http=80 "$VIEWER_PORT"
 
-# Check that this instance's viewer runs (scripts/viewer_pid.sh) and answers on its port, then its phone listener.
+# Check that this instance's viewer runs and answers on its port, then its phone listener.
 [no-exit-message]
-health:
-    @scripts/viewer_pid.sh >/dev/null || { echo "This viewer isn't running (no live run_viewer.sh in $VIEWER_RUN_DIR/viewer.pid). Start it with: just up" >&2; exit 1; }
-    @curl --fail --silent --output /dev/null "http://127.0.0.1:$VIEWER_PORT/api/health" || { echo "The viewer isn't answering on port $VIEWER_PORT. Start it with: just up" >&2; exit 1; }
-    @echo "The viewer is up on http://127.0.0.1:$VIEWER_PORT"
+health: viewer-health
     @scripts/check_phone.sh || { echo "The phone listener isn't serving; the viewer keeps running. Free the port, then just restart." >&2; exit 1; }
 
 alias status := health
+
+# The viewer alone (its PID file, then its port). tailscale-serve needs only it: the phone listener's
+# state never stops the viewer, nor serving it (F2413, F2441).
+[no-exit-message]
+[private]
+viewer-health:
+    @scripts/viewer_pid.sh >/dev/null || { echo "This viewer isn't running (no live run_viewer.sh in $VIEWER_RUN_DIR/viewer.pid). Start it with: just up" >&2; exit 1; }
+    @curl --fail --silent --output /dev/null "http://127.0.0.1:$VIEWER_PORT/api/health" || { echo "The viewer isn't answering on port $VIEWER_PORT. Start it with: just up" >&2; exit 1; }
+    @echo "The viewer is up on http://127.0.0.1:$VIEWER_PORT"
 
 # List configured source labels, adapters, paths, and whether each path exists.
 sources:
