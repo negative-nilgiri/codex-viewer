@@ -576,7 +576,8 @@ process, from this repository's backend package. It is not the viewer's backend 
     (or crashes) leaves the front and the backend running.
   - **Every exit that leaves the listener not serving** sends the owner a macOS notification:
     "The phone listener is not serving: run just health". That covers a bind that gave up at
-    start and a later crash (security review N3). Nothing restarts it on its own, since each
+    start, a later crash (security review N3), and the viewer's own exit, which stops the listener
+    with it (F2522); a stop the owner asks for (`just down`) sends none. Nothing restarts it on its own, since each
     restart is a window for a squatter. `just health` fails until the owner restarts it.
   - Whether a notification from the background job that `just up` starts shows at all (for
     example when `just up` ran over SSH) is not checked. `just health` failing is the signal to

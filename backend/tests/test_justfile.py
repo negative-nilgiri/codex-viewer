@@ -317,3 +317,86 @@ def test_health_fails_when_this_instance_is_not_running_even_if_its_port_answers
         stop(server)
     assert result.returncode != 0
     assert "This viewer isn't running" in result.stderr
+
+
+def stub_viewer(folder):
+    """The real run_viewer.sh, run_phone.sh and viewer_pid.sh in a checkout whose uv, vite and
+    osascript are stubs: the backend writes its PID to api.pid, the listener says `serving`, and
+    each notification adds a line to osascript.calls. Returns the running run_viewer.sh."""
+    checkout = folder / "checkout"
+    (checkout / "scripts").mkdir(parents=True)
+    for name in ("run_viewer.sh", "run_phone.sh", "viewer_pid.sh"):
+        shutil.copy(REPOSITORY / "scripts" / name, checkout / "scripts" / name)
+    bin_folder = folder / "bin"
+    vite = checkout / "frontend" / "node_modules" / ".bin" / "vite"
+    vite.parent.mkdir(parents=True)
+    bin_folder.mkdir()
+    stubs = {
+        vite: "exec sleep 60",
+        bin_folder / "uv": (
+            'case "$*" in *session_viewer_backend.phone*)\n'
+            '    echo "serving $$" > "$VIEWER_PHONE_STATE"; exec sleep 60;;\n'
+            "esac\n"
+            f'echo $$ > {folder / "api.pid"}; exec sleep 60'
+        ),
+        bin_folder / "osascript": f"echo shown >> {folder / 'osascript.calls'}",
+    }
+    for path, body in stubs.items():
+        path.write_text(f"#!/bin/sh\n{body}\n")
+        path.chmod(0o755)
+    run = folder / "run"
+    env = viewer_env(
+        folder,
+        PATH=f"{bin_folder}:{os.environ['PATH']}",
+        VIEWER_PHONE_BIND="100.101.0.1",
+        VIEWER_PHONE_BIND6="fd7a:115c:a1e0::1",
+        VIEWER_PHONE_PEER="100.101.0.2",
+        VIEWER_PHONE_PEER6="fd7a:115c:a1e0::2",
+        VIEWER_PHONE_STATE=str(run / "phone.state"),
+    )
+    viewer = subprocess.Popen(
+        [str(checkout / "scripts" / "run_viewer.sh")],
+        cwd=checkout,
+        env=env,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    for _ in range(100):
+        state = run / "phone.state"
+        if (folder / "api.pid").exists() and state.exists() and state.read_text().startswith("serving"):
+            return viewer
+        threading.Event().wait(0.1)
+    end(viewer)
+    pytest.fail("the stub viewer did not start")
+
+
+def notifications(folder):
+    calls = folder / "osascript.calls"
+    return len(calls.read_text().splitlines()) if calls.exists() else 0
+
+
+def test_a_server_that_exits_on_its_own_takes_the_listener_and_tells_the_owner(folder):
+    """F2522: every exit that leaves the listener not serving notifies the owner, this one too."""
+    viewer = stub_viewer(folder)
+    try:
+        os.kill(int((folder / "api.pid").read_text()), signal.SIGKILL)
+        _, stderr = viewer.communicate(timeout=15)
+    finally:
+        end(viewer)
+    assert notifications(folder) == 1
+    assert (folder / "run" / "phone.state").read_text() == "not serving: the viewer stopped\n"
+    assert "the phone listener with it" in stderr
+    assert not (folder / "run" / "viewer.pid").exists()
+
+
+def test_a_stop_asked_with_term_tells_no_one(folder):
+    """just down sends TERM: a stop the owner asked for needs no notification."""
+    viewer = stub_viewer(folder)
+    try:
+        viewer.terminate()
+        viewer.communicate(timeout=15)
+    finally:
+        end(viewer)
+    assert notifications(folder) == 0
+    assert not (folder / "run" / "viewer.pid").exists()

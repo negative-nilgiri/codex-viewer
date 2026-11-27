@@ -42,3 +42,13 @@ if [[ -n ${VIEWER_PHONE_BIND:-} && -n ${VIEWER_PHONE_BIND6:-} && -n ${VIEWER_PHO
 fi
 # macOS bash 3.2 has no `wait -n`.
 while kill -0 "$api" 2>/dev/null && kill -0 "$web" 2>/dev/null; do sleep 1; done
+# A server exited on its own (a stop asked with TERM or INT never gets here): the listener goes
+# with it, so tell the owner as run_phone.sh does for the listener's own exit (F2522).
+if [[ -n $phone ]]; then
+    kill "$phone" 2>/dev/null || true
+    wait "$phone" || true
+    echo "not serving: the viewer stopped" > "$VIEWER_PHONE_STATE"
+    echo "The viewer stopped, and the phone listener with it." >&2
+    osascript -e 'display notification "The phone listener is not serving: run just health" with title "Sessions viewer"' \
+        || echo "The notification could not be shown." >&2
+fi
