@@ -326,3 +326,39 @@ def test_stalled_bodies_from_the_pinned_address_are_closed_and_cannot_lock_the_p
         for connection in stalled:
             connection.close()
         running.stop()
+
+
+def unread_pipeline(port):
+    """A connection that pipelines keyless GETs with a tiny receive buffer and never reads the
+    answers, until the server stops reading its requests: uvicorn's writes then wait on flow
+    control, with the requests already received (F2455)."""
+    connection = socket.socket(socket.AF_INET6)
+    connection.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
+    connection.connect(("::1", port))
+    connection.settimeout(0.2)
+    request = b"GET /phone/v1/overview HTTP/1.1\r\nHost: x\r\n\r\n" * 500
+    try:
+        for _ in range(400):
+            connection.sendall(request)
+    except TimeoutError, OSError:
+        pass
+    return connection
+
+
+def test_a_client_that_never_reads_its_answers_is_dropped_and_cannot_lock_the_phone_out():
+    running = Running()
+    stuck = [unread_pipeline(running.port) for _ in range(15)]
+    try:
+        # The test can fail: without the write deadline these stay counted for minutes.
+        assert len(running.server.server_state.connections) >= 10
+        deadline = time.monotonic() + 8
+        while running.server.server_state.connections and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert not running.server.server_state.connections
+        status, signature, _ = signed_overview(running.port)
+        assert status == 200
+        assert signature
+    finally:
+        for connection in stuck:
+            connection.close()
+        running.stop()

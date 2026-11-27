@@ -124,13 +124,16 @@ def pinned_protocol(peers, request_seconds=REQUEST_SECONDS):
     """uvicorn's h11 protocol, closing an unpinned peer's connection as soon as it is accepted,
     before uvicorn counts it toward limit_concurrency (N2), and any connection whose request, head
     and body, has not fully arrived within request_seconds of the connection or of the last
-    response: a stalled body would otherwise hold a slot before any signature check (F2438)."""
+    response: a stalled body would otherwise hold a slot before any signature check (F2438).
+    A connection whose answers have not been read for request_seconds (writes paused by flow
+    control) is dropped too: a client that never reads would otherwise hold its slot (F2455)."""
     allowed = frozenset(peers)
     log_refusal = OncePerMinute()
 
     class PinnedH11Protocol(H11Protocol):
         dropped = False
         request_timer = None
+        write_timer = None
 
         def connection_made(self, transport):
             peer = (transport.get_extra_info("peername") or ("",))[0]
@@ -153,9 +156,27 @@ def pinned_protocol(peers, request_seconds=REQUEST_SECONDS):
         def connection_lost(self, exc):
             if self.dropped:
                 return
-            if self.request_timer is not None:
-                self.request_timer.cancel()
+            for timer in (self.request_timer, self.write_timer):
+                if timer is not None:
+                    timer.cancel()
             super().connection_lost(exc)
+
+        def pause_writing(self):
+            super().pause_writing()
+            if self.write_timer is None:
+                self.write_timer = self.loop.call_later(
+                    request_seconds, self.write_late
+                )
+
+        def resume_writing(self):
+            super().resume_writing()
+            if self.write_timer is not None:
+                self.write_timer.cancel()
+                self.write_timer = None
+
+        def write_late(self):
+            # abort, not close: close would wait for the unread answers to drain, which never do.
+            self.transport.abort()
 
         def on_response_complete(self):
             super().on_response_complete()
