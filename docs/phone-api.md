@@ -36,6 +36,10 @@ Version: **v0.6**: what SHE-1138 settled while building the Mac side (decisions 
     and macOS Seatbelt cannot express "loopback only". The defence is the app refusing every
     response not sealed and signed with its key; a squatter can deny service, not deceive. The
     earlier "fixed at the source" follow-up for the daemon team is withdrawn.
+  - The viewer stays as it is, plain http with no token: AT D61 shelved SHE-1100, which would have
+    closed it to workers, and lifted AT D37 item 3. So a worker can read the phone conversation
+    through the viewer, a risk AT D61 accepts; the threat model says so. The listener's own rules
+    do not change.
 - **v0.5** (2026-11-26): the sealed-envelope test vector, and six clarifications settled with the
   laptop side (SHE-1138). **No route, field or error code changes.** The clarifications pin down
   behaviour v0.4 left open, so an app built strictly from v0.4 may need to adjust to them.
@@ -214,16 +218,16 @@ Why P1 rather than sends on the listener and reads on the viewer:
 - The new reads gather every project's owner room, every lcs item for the owner, and the phone
   conversation. A worker today reads only its own project's owner room.
 - On the viewer, these reads would sit behind `tailscale serve`, so they would arrive from the
-  Mac itself, with no address to pin. There the only check is the viewer's token (SHE-1100), and that token can be stolen
-  today: blocker B1 of SHE-1100, and F2105 to F2107. SHE-1100 is parked.
-- On the listener, the phone's address pin holds for reads as well as sends, whatever SHE-1100
-  becomes.
+  Mac itself, with no address to pin. The viewer has no credential (AT D61 shelved SHE-1100's
+  token), so any local process could read them.
+- On the listener, the phone's address pin holds for reads as well as sends, whatever becomes of
+  the viewer.
 - The app needs one host, one port and one credential.
 
-What P1 does **not** change: AT D37 item 3 still holds. SHE-1100 lands before any phone text
-flows. Phone text reaches the CoS's transcript through `hive cos inbox`, and the viewer serves
-that transcript to any local process until SHE-1100 is installed (F2093). The order of SHE-1138
-after SHE-1100 stays.
+What P1 does **not** change: phone text reaches the CoS's transcript through `hive cos inbox`,
+and the viewer serves that transcript to any local process (F2093). AT D37 item 3 had SHE-1100
+land before any phone text flowed; AT D61 lifted it and shelved SHE-1100, so this stays open, a
+risk the owner accepts.
 
 **The fallback, not taken (D2 accepted P1):** the same endpoints would have moved under the
 viewer's `/api/phone/v1/`, reached through `tailscale serve`. The app would then have carried two
@@ -268,7 +272,7 @@ fallback they ship only once SHE-1100's blocker B1 is closed (security review S6
 - **Created on the Mac** by a command that SHE-1138 adds (for example `just phone-key`). The owner
   runs it **in a plain terminal, never through an agent**: not through Claude Code's `!`, and not
   in a pane an agent reads. A key printed into a transcript is readable by workers through the
-  viewer until SHE-1100 (F2093, security review S5).
+  viewer (F2093, security review S5; AT D61 leaves the viewer open).
   - The command refuses to run when its output is not a terminal, or when it runs inside Claude
     Code (`CLAUDECODE` set) or inside a hive run (`HIVE_RUN_ID` set, the variable hive identifies
     a run by).
@@ -490,8 +494,7 @@ that does not open):
 send-only.
 
 - The thread holds the owner's own texts as well as the CoS's replies and tells.
-- On the viewer, anything holding the viewer's token could read them, and today a worker can
-  steal that token (SHE-1100 B1, F2106).
+- On the viewer, any local process could read them: it has no credential (AT D61).
 - On the listener, only the phone's address with the app key reads them, and the bodies are
   sealed.
 
@@ -598,7 +601,7 @@ process, from this repository's backend package. It is not the viewer's backend 
 
 | Port (on the work Mac) | Who can connect | What guards it |
 |---|---|---|
-| Viewer, Vite on loopback (`VIEWER_PORT`) and backend on loopback (`VIEWER_API_PORT`) | Every local process, sandboxed workers included (F2072, F2093) | Today: only the trusted-host check, which any local client passes. After SHE-1100: the viewer's token. **The app does not use these ports.** |
+| Viewer, Vite on loopback (`VIEWER_PORT`) and backend on loopback (`VIEWER_API_PORT`) | Every local process, sandboxed workers included (F2072, F2093) | Only the trusted-host check, which any local client passes: plain http, no token (AT D61, which shelved SHE-1100). **The app does not use these ports.** |
 | Viewer through `tailscale serve --http=80` on the tailnet name | Every device on the owner's tailnet; local processes through loopback | The same as above |
 | **App listener**, the Mac's two tailnet addresses, port 41732 | Every device on the owner's tailnet (unless the owner adds a Tailscale ACL); every local process through the Mac's own tailnet addresses (F2106); every app and web page on the phone | The phone's address pin, no `Origin`, the request signature; sealed bodies; bounded connections before authentication |
 
@@ -608,7 +611,6 @@ process, from this repository's backend package. It is not the viewer's backend 
 |---|---|---|---|
 | **The app key** (and the signing and sealing keys derived from it) | The phone's keychain; the Mac's login keychain; the listener's memory | Every read and send on the app listener, against anything that can send from the phone's address other than the app (other apps on the phone, web pages there). The confidentiality of every body. The app's trust in the Mac's answers. | Unsandboxed processes running as the owner on the Mac: managers and the CoS (AT P13's known limit). Claude workers are refused the keychain: shown by security review T10 (`security` finds no keychain, and cannot add an item); hive denies the keychain folder to Claude and Codex workers (`hive/src/domain/options.rs`). Codex workers were not tested. |
 | **The owner's lcs API key** | The lcs CLI's settings in the owner's config folder; the listener's memory | Full owner access to lcs. The listener uses it only to read lcs items. | Every worker already holds it (F1263; security review T11), so the listener adds no exposure to workers. The listener keeps it out of its subprocesses, its logs, its errors and the app ([lcs through its GraphQL API](#lcs-through-its-graphql-api)). |
-| The viewer's token (SHE-1100) | In hive's owner-private folder (denied to workers) and in the owner's browsers | The viewer's API | Not used by the app under P1 |
 
 ### Attacks and their outcome
 
@@ -631,7 +633,7 @@ process, from this repository's backend package. It is not the viewer's backend 
 | A misconfiguration | The phone's pin set to the Mac's own address | The listener refuses to start (M1) |
 | The app itself, or a bug | Text over 4000 characters, a body over 32 KiB | 422 `text_invalid` / 413 `too_large`; nothing is stored |
 | A manager or the CoS (unsandboxed, the owner's user) | Reads the keychain item, or runs `hive cos send` itself | Not stopped: out of scope, as in AT P13 and AT D37 |
-| A worker | Reads the phone conversation through the viewer (the CoS's transcript) | Open until SHE-1100 (F2093); hence AT D37 item 3 |
+| A worker | Reads the phone conversation through the viewer (the CoS's transcript) | **Not stopped: a risk AT D61 accepts.** The viewer has no credential (F2093); SHE-1100, which would have closed it, is shelved (F2506) |
 
 **No sandbox keeps a worker off the port (SHE-1145 D1):** neither Claude Code's
 `allowLocalBinding` nor macOS Seatbelt can express "loopback only", so a worker's sandbox cannot be
@@ -1276,7 +1278,7 @@ from AT decisions under AT D40). D2 amends AT D36, AT D37 item 2 and AT D39.
   as the app's only credential.** It amends AT D37 item 2 ("the native app will carry the same
   credential" as the viewer), and the "send-only" wording of AT D36 item 1 and AT D39. The
   listener stays the only sender, accepts only the app, and keeps every D36 and D39 check. It does
-  not lift AT D37 item 3. The fallback it replaced is under [The app listener](#the-app-listener).
+  did not lift AT D37 item 3; AT D61 later did. The fallback it replaced is under [The app listener](#the-app-listener).
 - **P2. Replies are read on the app listener, not on the viewer.** This is a consequence of P1,
   listed apart because SHE-1137 asks for it apart. It amends the same decisions as P1.
 
