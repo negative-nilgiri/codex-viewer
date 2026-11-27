@@ -861,6 +861,14 @@ X-Phone-Signature: 0b7cQ8m3...
   about 25 seconds at worst: the owner rooms and threads wait for `hive projects` (10 + 10 s), and
   the lcs part, run meanwhile, has 20 seconds in all
   ([lcs through its GraphQL API](#lcs-through-its-graphql-api), "Failure").
+  - That bound assumes the reads find a free worker. The build runs every read in one pool of 16
+    workers, shared with the sources still running. When `hive projects` answers, only about 9
+    owner-room and thread reads may start at once. With more projects than that and a `hive` that
+    hangs, the rest wait for the first ones to time out: about 10 seconds more for each further
+    round of 9 or so.
+  - lcs calls can also run late: their timeout applies to each socket operation, not the whole
+    call. A server that answers slowly, a little at a time, can stretch one call past the time
+    left.
 - The app refreshes when a screen opens and on pull-to-refresh. It polls no more than once every
   60 seconds while in the foreground, and never in the background (push is SHE-1141).
 
@@ -1108,6 +1116,8 @@ query OwnerItems($decider: String!, $after: String) {
 - **Failure:** a timeout (10 s), an HTTP error or a GraphQL `errors` array leaves the lcs items out
   and adds a warning. The rest of the overview still answers.
 - **Time:** the lcs part has 20 seconds in all per build, and each call gets only the time left.
+  That time is a timeout on each socket operation (connect, each read), not on the whole call: an
+  lcs that answers slowly, a little at a time, can stretch one call past it.
   - Reading the items past it is a failure as above: no lcs item, the warning
     `lcs did not answer: lcs items are missing from this list.`
   - Matching them to projects past it (or a sub-issue call that fails) leaves the remaining
