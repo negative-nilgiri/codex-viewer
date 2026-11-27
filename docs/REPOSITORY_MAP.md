@@ -21,7 +21,7 @@ Markdown documents (read-only) ──────┘              vite preview s
 
 - Backend: Python 3.14, FastAPI, standard-library `sqlite3`, managed with `uv`.
 - Frontend: React 19 + TypeScript + Vite (React Compiler enabled), `react-virtuoso`.
-- Runtime: native processes on `127.0.0.1`, started by `scripts/run_viewer.sh` through `just up` (background) or `just serve` (foreground): uvicorn on `VIEWER_API_PORT` (41731) and `vite preview` on `VIEWER_PORT` (41730), which proxies `/api`. `run_viewer.sh` writes its PID to `viewer.pid` in its run folder `VIEWER_RUN_DIR` (default `~/.hive/viewer`, mode 0700 and yours or it refuses to start): `just up`/`down`/`restart`/`health` act only on that instance (`scripts/viewer_pid.sh`), never by process pattern.
+- Runtime: native processes on `127.0.0.1`, started by `scripts/run_viewer.sh` through `just up` (background) or `just serve` (foreground): uvicorn on `VIEWER_API_PORT` (41731) and `vite preview` on `VIEWER_PORT` (41730), which proxies `/api`. Besides `tailscale serve`'s port 80 (`just tailscale-serve`), the one listener off loopback is the iPhone app's (`phone/`, started by `scripts/run_phone.sh` once the four `VIEWER_PHONE_*` addresses are set), on the Mac's two tailnet addresses only: a worker that binds its port while it is down gets only sealed, signed requests from the phone's pinned addresses, and never the app key, which does not cross the network. `run_viewer.sh` writes its PID to `viewer.pid` in its run folder `VIEWER_RUN_DIR` (default `~/.hive/viewer`, mode 0700 and yours or it refuses to start): `just up`/`down`/`restart`/`health` act only on that instance (`scripts/viewer_pid.sh`), never by process pattern.
 
 ## Vocabulary (the code is inconsistent, so read this)
 
