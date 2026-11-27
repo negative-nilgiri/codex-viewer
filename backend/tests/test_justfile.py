@@ -98,7 +98,8 @@ def test_the_phone_settings_of_the_environment_and_of_a_dotenv_never_reach_the_t
         unguarded = subprocess.run(
             ["just", "--justfile", str(checkout / "justfile"), "health"],
             cwd=checkout,
-            env={**os.environ, **env, "VIEWER_PHONE_PEER6": "fd7a:115c:a1e0::2"},
+            # viewer_env drops the caller's VIEWER_PHONE_*, so only the stub .env and this PEER6 count.
+            env={**env, "VIEWER_PHONE_PEER6": "fd7a:115c:a1e0::2"},
             capture_output=True,
             text=True,
             timeout=30,
