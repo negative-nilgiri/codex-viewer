@@ -345,12 +345,36 @@ def unread_pipeline(port):
     return connection
 
 
+def held_with_writes_paused(server, connection, seconds=10):
+    """Whether the server counts this connection, its writes paused by flow control because its
+    answers go unread: the state the write deadline must end. Polled from the test's thread, so
+    the set may change while it is copied."""
+    port = connection.getsockname()[1]
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            protocols = list(server.server_state.connections)
+        except RuntimeError:
+            continue
+        if any(p.client and p.client[1] == port and p.flow.write_paused for p in protocols):
+            return True
+        time.sleep(0.01)
+    return False
+
+
 def test_a_client_that_never_reads_its_answers_is_dropped_and_cannot_lock_the_phone_out():
     running = Running()
-    stuck = [unread_pipeline(running.port) for _ in range(15)]
+    stuck = []
+    held = 0
     try:
+        for _ in range(15):
+            stuck.append(unread_pipeline(running.port))
+            # Each one as soon as it is set up: on a loaded Mac, setting up all 15 outlasts the
+            # 5 s write deadline, which may already have dropped the first ones (F2530). When none
+            # has been dropped yet, the last ones are refused at the concurrency limit instead.
+            held += held_with_writes_paused(running.server, stuck[-1])
+        assert held >= 10
         # The test can fail: without the write deadline these stay counted for minutes.
-        assert len(running.server.server_state.connections) >= 10
         deadline = time.monotonic() + 8
         while running.server.server_state.connections and time.monotonic() < deadline:
             time.sleep(0.1)
