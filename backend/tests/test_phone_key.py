@@ -225,3 +225,39 @@ def test_phone_key_in_process_stores_shows_once_and_clears(
         security["stdin"]
         == f"add-generic-password -U -s sessions-viewer.phone-app -a phone-app -w {shown[0]}\n"
     )
+
+
+@pytest.mark.parametrize(
+    "key, pressed", [(KeyboardInterrupt, "Ctrl-C"), (EOFError, "Ctrl-D")]
+)
+def test_phone_key_clears_the_screen_and_tmux_when_the_prompt_is_left(
+    tmp_path, monkeypatch, capsys, key, pressed
+):
+    """F2440: leaving the prompt with Ctrl-C or Ctrl-D must not leave the key on screen."""
+    folder = fake_bin(tmp_path)
+    for name in GUARDS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("PATH", f"{folder}:{os.environ['PATH']}")
+    monkeypatch.setenv("TMUX", "/tmp/fake,1,0")
+    monkeypatch.setenv("TMUX_PANE", "%7")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+
+    def leave(prompt):
+        raise key()
+
+    monkeypatch.setattr("builtins.input", leave)
+    try:
+        result = phone_key.main()
+    except KeyboardInterrupt, EOFError:
+        pytest.fail(
+            f"{pressed} at the prompt escaped phone-key without clearing the screen"
+        )
+    assert result == 1
+    output = capsys.readouterr().out
+    key_line = next(
+        line.strip() for line in output.splitlines() if len(line.strip()) == 43
+    )
+    assert output.rindex(phone_key.CLEAR_SCREEN_AND_SCROLLBACK) > output.index(key_line)
+    security, tmux = calls(tmp_path)
+    assert tmux["argv"] == ["clear-history", "-t", "%7"]

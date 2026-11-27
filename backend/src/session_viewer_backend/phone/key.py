@@ -86,16 +86,24 @@ def main():
         "It is in the login keychain as",
         SERVICE + ". Restart the viewer (just restart) for the listener to use it.",
     )
-    input(
-        "Press Enter once the key is in the app, to clear the screen and the scrollback: "
-    )
-    sys.stdout.write(CLEAR_SCREEN_AND_SCROLLBACK)
-    sys.stdout.flush()
-    if os.environ.get("TMUX"):
-        pane = ["-t", os.environ["TMUX_PANE"]] if os.environ.get("TMUX_PANE") else []
-        subprocess.run(["tmux", "clear-history", *pane])
+    interrupted = False
+    try:
+        input(
+            "Press Enter once the key is in the app, to clear the screen and the scrollback: "
+        )
+    except KeyboardInterrupt, EOFError:
+        # Ctrl-C or Ctrl-D: the key must not stay on screen either (F2440).
+        interrupted = True
+    finally:
+        sys.stdout.write(CLEAR_SCREEN_AND_SCROLLBACK)
+        sys.stdout.flush()
+        if os.environ.get("TMUX"):
+            pane = (
+                ["-t", os.environ["TMUX_PANE"]] if os.environ.get("TMUX_PANE") else []
+            )
+            subprocess.run(["tmux", "clear-history", *pane])
     print("Cleared.")
-    return 0
+    return 1 if interrupted else 0
 
 
 if __name__ == "__main__":
