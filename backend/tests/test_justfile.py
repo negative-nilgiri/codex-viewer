@@ -425,3 +425,11 @@ def test_run_viewer_leaves_a_pid_file_that_no_longer_holds_its_pid(folder):
     finally:
         end(viewer)
     assert pid_file.read_text() == "4242\n"
+
+
+def test_an_empty_run_folder_setting_counts_as_unset(folder):
+    """M4: absolute_path("") is the checkout itself, which must never become the run folder."""
+    env = {k: v for k, v in viewer_env(folder).items() if k != "VIEWER_RUN_DIR"}
+    unset = just("--evaluate", "VIEWER_RUN_DIR", env=env)
+    empty = just("--evaluate", "VIEWER_RUN_DIR", env={**env, "VIEWER_RUN_DIR": ""})
+    assert unset.stdout == empty.stdout == str(Path(env["HOME"]) / ".hive" / "viewer")

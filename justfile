@@ -15,8 +15,9 @@ export VIEWER_DOCUMENTS_DIRECTORY := env_var_or_default("VIEWER_DOCUMENTS_ROOT",
 export VIEWER_DECK := env_var_or_default("VIEWER_DECK", home_directory() / ".cargo/bin/deck")
 # The viewer's private run folder (mode 0700, made by run_viewer.sh): one per instance. It holds viewer.pid,
 # by which up, down and health find this instance only, and the phone listener's state, so no worker can
-# forge a PID they trust (F2413, F2426). Absolute, because recipes and scripts share it.
-export VIEWER_RUN_DIR := absolute_path(env_var_or_default("VIEWER_RUN_DIR", home_directory() / ".hive/viewer"))
+# forge a PID they trust (F2413, F2426). Absolute, because recipes and scripts share it. Empty counts as
+# unset: absolute_path("") would make the checkout itself the run folder.
+export VIEWER_RUN_DIR := absolute_path(if env_var_or_default("VIEWER_RUN_DIR", "") == "" { home_directory() / ".hive/viewer" } else { env_var("VIEWER_RUN_DIR") })
 # The iPhone app's listener (docs/phone-api.md): its port on the Mac's two tailnet addresses, which .env sets
 # (VIEWER_PHONE_BIND, VIEWER_PHONE_BIND6, VIEWER_PHONE_PEER, VIEWER_PHONE_PEER6; it runs only when all are set).
 export VIEWER_PHONE_PORT := env_var_or_default("VIEWER_PHONE_PORT", "41732")
