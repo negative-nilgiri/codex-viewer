@@ -14,7 +14,7 @@ Version: **v0.6**: what SHE-1138 settled while building the Mac side (decisions 
   - A known limit, stated: anything at the phone's address, without the app key, can deny the
     app service by holding or reopening stalled requests (F2457). It reads and sends nothing.
     Closing it would need a separately signed request head, a wire-format change left to the
-    owner. A connection whose answers go unread for 5 seconds is dropped (F2455).
+    owner. A connection whose writes stay paused for 5 seconds is dropped (F2455).
   - N2 is built and tested: uvicorn's h11 protocol, subclassed, closes an unpinned peer's
     connection at accept, and a connection whose request, head and body, is not whole within
     5 seconds.
@@ -449,6 +449,10 @@ that does not open):
   `Content-Type`), and no status beyond "unchecked".
 - It shows: "The Mac's answer could not be checked. Another program may hold the Mac's port. Do
   not send again until the Mac is checked." The owner checks with `just health` on the Mac.
+  When `just health` passes, no other program holds the port: answers that cannot be checked
+  (an unsigned 503, or none) then mean that something at the phone's own address is holding the
+  listener's connections, the [known limit](#signed-and-sealed-messages) on denial of service
+  (F2457).
 - After an unchecked answer to a send, it acts as after a timeout. It reads the thread before it
   offers "send again", and it never resends by itself.
 - It computes a retry delay only from a checked body (`retry_after` in a 429's sealed error),
@@ -516,8 +520,8 @@ process, from this repository's backend package. It is not the viewer's backend 
     - The same subclass starts a deadline when the connection is made, and again after each
       response: if the whole request, head and body, has not arrived within 5 seconds, the
       connection is closed. A request that has fully arrived is left alone while the listener
-      answers it. A connection whose answers go unread for 5 seconds (its writes paused by flow
-      control) is dropped too (F2455).
+      answers it. A connection whose writes stay paused for 5 seconds (flow control: the client
+      is not reading its answers) is dropped too; a client that keeps reading is kept (F2455).
     - These deadlines bound each connection, not the number of them. Anything at the phone's
       address can still deny the app service by holding or reopening stalled requests: see the
       [known limit](#signed-and-sealed-messages) on denial of service (F2457).
