@@ -12,7 +12,11 @@ locked=
 # || true: kill with no PID (nothing started yet) or a PID already gone must not stop the trap.
 # Only a run that wrote the PID file removes it, and only while it still holds this run's PID: a
 # refused start, or a run that lost a race for the file, leaves a live viewer's alone.
-trap 'kill $api $web $phone 2>/dev/null || true; wait; [[ -z $locked ]] || rmdir "$VIEWER_RUN_DIR/start.lock" 2>/dev/null || true; if [[ -n $viewer_pid_file && $(cat "$viewer_pid_file" 2>/dev/null) == "$$" ]]; then rm -f "$viewer_pid_file"; fi' EXIT
+trap 'kill $api $web $phone 2>/dev/null || true; wait
+    [[ -z $locked ]] || rmdir "$VIEWER_RUN_DIR/start.lock" 2>/dev/null || true
+    if [[ -n $viewer_pid_file && $(cat "$viewer_pid_file" 2>/dev/null) == "$$" ]]; then
+        rm -f "$viewer_pid_file"
+    fi' EXIT
 trap 'exit' INT TERM HUP
 # The run folder holds this instance's PID file and the phone listener's state (F2413). The mode keeps
 # out other users; workers run as the owner, and hive's sandbox denying writes under ~/.hive, the

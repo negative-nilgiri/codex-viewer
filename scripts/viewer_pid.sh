@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Print the PID of this instance's run_viewer.sh and exit 0, or exit 1 when it isn't running.
-# An instance is its run folder, VIEWER_RUN_DIR: run_viewer.sh writes its PID there, in the folder it
-# checked is yours with mode 0700. The mode keeps out other users only: workers run as the owner, and
-# what keeps them from writing the file is hive's sandbox denying writes under ~/.hive, the default
-# folder (F2524). Other viewers on the Mac (the live one, a worker's, a decoy) are never matched. The command check guards against the PID's reuse after a
-# crash or a reboot left the file behind. `just up` and `just down` run it.
+# An instance is its run folder, VIEWER_RUN_DIR: run_viewer.sh writes its PID there, in the folder
+# it checked is yours with mode 0700. The mode keeps out other users only: workers run as the
+# owner, and what keeps them from writing the file is hive's sandbox denying writes under ~/.hive,
+# the default folder (F2524). Other viewers on the Mac (the live one, a worker's, a decoy) are
+# never matched. The command check guards against the PID's reuse after a crash or a reboot left
+# the file behind. `just up` and `just down` run it.
 set -eu -o pipefail
 folder=$VIEWER_RUN_DIR
 pid_file="$folder/viewer.pid"

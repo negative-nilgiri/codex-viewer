@@ -560,8 +560,8 @@ process, from this repository's backend package. It is not the viewer's backend 
   - It writes its state (`serving` with its PID, or `not serving` with why: the port is held, the
     address is missing) to `VIEWER_PHONE_STATE`, `phone.state` in the viewer's 0700 run folder
     (`VIEWER_RUN_DIR`, `~/.hive/viewer`). Workers cannot write the PID it records there because
-    hive's sandbox denies them writes under `~/.hive` (F2405); the mode keeps out other users only,
-    since workers run as the owner (F2524).
+    hive's sandbox denies them writes under `~/.hive`; the mode keeps out other users only, since
+    workers run as the owner (F2524).
     `scripts/run_phone.sh` writes `starting` before it starts the listener. **That file is a hint only**
     (security review N1): a listener killed without warning leaves it saying `serving`.
   - `just up` and `just health` pass only when all of these hold:
