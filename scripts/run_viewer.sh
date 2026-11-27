@@ -8,9 +8,11 @@ api=
 web=
 phone=
 viewer_pid_file=
+locked=
 # || true: kill with no PID (nothing started yet) or a PID already gone must not stop the trap.
-# Only a run that wrote the PID file removes it: a refused start leaves a live viewer's alone.
-trap 'kill $api $web $phone 2>/dev/null || true; wait; [[ -z $viewer_pid_file ]] || rm -f "$viewer_pid_file"' EXIT
+# Only a run that wrote the PID file removes it, and only while it still holds this run's PID: a
+# refused start, or a run that lost a race for the file, leaves a live viewer's alone.
+trap 'kill $api $web $phone 2>/dev/null || true; wait; [[ -z $locked ]] || rmdir "$VIEWER_RUN_DIR/start.lock" 2>/dev/null || true; if [[ -n $viewer_pid_file && $(cat "$viewer_pid_file" 2>/dev/null) == "$$" ]]; then rm -f "$viewer_pid_file"; fi' EXIT
 trap 'exit' INT TERM HUP
 # The run folder holds this instance's PID file and the phone listener's state, trusted only because
 # no one else can write it (F2413). stat -f is macOS's.
@@ -19,15 +21,23 @@ if [[ $(stat -f '%u %Lp' "$VIEWER_RUN_DIR") != "$(id -u) 700" ]]; then
     echo "The run folder $VIEWER_RUN_DIR must be yours with mode 0700: keep VIEWER_RUN_DIR in a private folder such as ~/.hive/viewer." >&2
     exit 1
 fi
+# Of two runs started at once, only one checks and writes the PID file (F2521): mkdir is atomic.
+if ! mkdir "$VIEWER_RUN_DIR/start.lock" 2>/dev/null; then
+    echo "Another viewer is starting from $VIEWER_RUN_DIR. If none is, remove $VIEWER_RUN_DIR/start.lock." >&2
+    exit 1
+fi
+locked=yes
 # One viewer per run folder: a second would overwrite the first's PID file, then remove it on exit.
 if pid=$(scripts/viewer_pid.sh); then
     echo "A viewer (run_viewer.sh, PID $pid) already runs from $VIEWER_RUN_DIR." >&2
     exit 1
 fi
 # just up, just down and just health find this instance by it (scripts/viewer_pid.sh), never by a
-# process pattern.
+# process pattern. viewer_pid.sh found no live viewer, so a file left there is stale.
 viewer_pid_file="$VIEWER_RUN_DIR/viewer.pid"
 echo $$ > "$viewer_pid_file"
+rmdir "$VIEWER_RUN_DIR/start.lock"
+locked=
 uv run --project backend --frozen uvicorn session_viewer_backend.api:app \
     --host 127.0.0.1 --port "$VIEWER_API_PORT" &
 api=$!

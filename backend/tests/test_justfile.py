@@ -400,3 +400,28 @@ def test_a_stop_asked_with_term_tells_no_one(folder):
         end(viewer)
     assert notifications(folder) == 0
     assert not (folder / "run" / "viewer.pid").exists()
+
+
+def test_run_viewer_refuses_to_start_while_another_run_holds_the_start_lock(folder):
+    """F2521: of two runs at once, the second may not check and write the PID file meanwhile."""
+    env = instance(folder, "mine")
+    (Path(env["VIEWER_RUN_DIR"]) / "start.lock").mkdir()
+    result = run_viewer(env)
+    assert result.returncode == 1
+    assert "Another viewer is starting" in result.stderr
+    assert sorted(p.name for p in Path(env["VIEWER_RUN_DIR"]).iterdir()) == ["start.lock"]
+
+
+def test_run_viewer_leaves_a_pid_file_that_no_longer_holds_its_pid(folder):
+    """F2521: a run whose file another run has since taken must not delete the other's on exit."""
+    viewer = stub_viewer(folder)
+    pid_file = folder / "run" / "viewer.pid"
+    assert pid_file.read_text() == f"{viewer.pid}\n"
+    assert not (folder / "run" / "start.lock").exists()
+    try:
+        pid_file.write_text("4242\n")
+        os.kill(int((folder / "api.pid").read_text()), signal.SIGKILL)
+        viewer.communicate(timeout=15)
+    finally:
+        end(viewer)
+    assert pid_file.read_text() == "4242\n"
