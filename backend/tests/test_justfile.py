@@ -20,9 +20,11 @@ def folder():
 
 
 def viewer_env(folder, **overrides):
-    """The environment of a test viewer. Port 1: nothing listens there, so it never answers."""
+    """The environment of a test viewer. Port 1: nothing listens there, so it never answers.
+    No VIEWER_PHONE_* is inherited (phone-e2e.sh exports them): with them, just health also checks
+    a phone listener these tests never start (F2431)."""
     return {
-        **os.environ,
+        **{k: v for k, v in os.environ.items() if not k.startswith("VIEWER_PHONE_")},
         "VIEWER_PORT": "1",
         "VIEWER_API_PORT": "1",
         "VIEWER_RUN_DIR": str(folder / "run"),
@@ -30,15 +32,82 @@ def viewer_env(folder, **overrides):
     }
 
 
-def just(*arguments, env):
+def just(*arguments, env, justfile=REPOSITORY / "justfile"):
+    # --no-dotenv: a checkout's .env (VIEWER_PHONE_* for one) never reaches the test's recipes.
     return subprocess.run(
-        ["just", "--justfile", str(REPOSITORY / "justfile"), *arguments],
-        cwd=REPOSITORY,
+        ["just", "--no-dotenv", "--justfile", str(justfile), *arguments],
+        cwd=justfile.parent,
         env=env,
         capture_output=True,
         text=True,
         timeout=30,
     )
+
+
+def healthy_server():
+    """Answers 200 on every path of a free port of 127.0.0.1, as a viewer's /api/health does."""
+
+    class Healthy(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Healthy)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def stop(server):
+    server.shutdown()
+    server.server_close()
+
+
+def stub_checkout(tmp_path, **scripts):
+    """The real justfile in a checkout whose scripts are the given shell bodies."""
+    checkout = tmp_path / "checkout"
+    (checkout / "scripts").mkdir(parents=True)
+    shutil.copy(REPOSITORY / "justfile", checkout / "justfile")
+    for name, body in scripts.items():
+        script = checkout / "scripts" / f"{name}.sh"
+        script.write_text(f"#!/bin/sh\n{body}\n")
+        script.chmod(0o755)
+    return checkout
+
+
+def test_the_phone_settings_of_the_environment_and_of_a_dotenv_never_reach_the_tests(
+    folder, tmp_path, monkeypatch
+):
+    """The real justfile in a stub checkout whose .env sets VIEWER_PHONE_*, run the way these tests
+    run just health, with VIEWER_PHONE_* exported too: the phone check sees none of them."""
+    checkout = stub_checkout(
+        tmp_path,
+        viewer_pid="echo 1",
+        check_phone='echo "phone: ${VIEWER_PHONE_BIND:-unset} ${VIEWER_PHONE_PEER6:-unset}"',
+    )
+    (checkout / ".env").write_text("VIEWER_PHONE_BIND=100.101.0.1\nVIEWER_PHONE_PEER=100.101.0.2\n")
+    monkeypatch.setenv("VIEWER_PHONE_PEER6", "fd7a:115c:a1e0::2")
+    server = healthy_server()
+    env = viewer_env(folder, VIEWER_PORT=str(server.server_address[1]))
+    try:
+        result = just("health", env=env, justfile=checkout / "justfile")
+        # Without these tests' guards, both would reach it: the case they guard against.
+        unguarded = subprocess.run(
+            ["just", "--justfile", str(checkout / "justfile"), "health"],
+            cwd=checkout,
+            env={**os.environ, **env, "VIEWER_PHONE_PEER6": "fd7a:115c:a1e0::2"},
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    finally:
+        stop(server)
+    assert result.returncode == 0, result.stderr
+    assert "phone: unset unset" in result.stdout
+    assert "phone: 100.101.0.1 fd7a:115c:a1e0::2" in unguarded.stdout
 
 
 def run_viewer(env):
@@ -212,23 +281,11 @@ def test_up_does_not_call_a_silent_viewer_already_running(folder):
 
 def test_health_fails_when_this_instance_is_not_running_even_if_its_port_answers(folder):
     """Another viewer on the same port (the live one, in a clone left on its defaults) is not this one."""
-
-    class Healthy(BaseHTTPRequestHandler):
-        def do_GET(self):
-            self.send_response(200)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-
-        def log_message(self, *_args):
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Healthy)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    server = healthy_server()
     env = instance(folder, "mine")
     try:
         result = just("health", env={**env, "VIEWER_PORT": str(server.server_address[1])})
     finally:
-        server.shutdown()
-        server.server_close()
+        stop(server)
     assert result.returncode != 0
     assert "This viewer isn't running" in result.stderr
