@@ -76,14 +76,38 @@ for a in (os.environ["VIEWER_PHONE_BIND"], os.environ["VIEWER_PHONE_BIND6"]):
 '
 
 echo "== 4. Local connections to the Mac's own tailnet addresses are closed at accept (N2, T7)"
-check "20 silent local connections closed at once" python3 -c '
-import os, socket
-for a in (os.environ["VIEWER_PHONE_BIND"], os.environ["VIEWER_PHONE_BIND6"]):
-    conns = [socket.create_connection((a, 41891), timeout=3) for _ in range(20)]
-    for c in conns:
-        try: assert c.recv(1) == b""
-        except ConnectionResetError: pass
+# 20 silent connections from this Mac to the listener at address $1, each closed at once.
+closed_at_accept() {
+    python3 -c '
+import socket, sys
+conns = [socket.create_connection((sys.argv[1], 41891), timeout=3) for _ in range(20)]
+for c in conns:
+    try: assert c.recv(1) == b""
+    except ConnectionResetError: pass
+' "$1"
+}
+check "IPv4: 20 silent local connections closed at once" closed_at_accept "$VIEWER_PHONE_BIND"
+# Some Macs cannot connect to their own tailnet IPv6 address at all, even to a plain listener
+# (F2430). Then no local process can reach the listener there either, so N2 cannot happen on IPv6.
+python3 -c '
+import os, socket, sys
+address = os.environ["VIEWER_PHONE_BIND6"]
+try:
+    plain = socket.socket(socket.AF_INET6)
+    plain.bind((address, 41892))
+    plain.listen()
+except OSError:
+    sys.exit(2)
+try:
+    socket.create_connection((address, 41892), timeout=3).close()
+except OSError:
+    sys.exit(1)
 '
+case $? in
+    0) check "IPv6: 20 silent local connections closed at once" closed_at_accept "$VIEWER_PHONE_BIND6" ;;
+    1) echo "SKIP IPv6: this Mac cannot connect to its own tailnet IPv6 address, even to a plain listener on port 41892, so no local process can reach the listener there and N2 cannot happen on IPv6." ;;
+    *) no "IPv6 probe: could not listen on port 41892 to test it" ;;
+esac
 check "still serving after them" just health
 check "nothing on loopback" bash -c '! curl --silent --max-time 3 http://127.0.0.1:41891/phone/v1/overview'
 
