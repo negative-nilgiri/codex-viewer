@@ -276,7 +276,11 @@ class Sources:
     # The three routes' own reads and the send.
 
     def projects(self):
-        """hive's projects in its order. A hive without --json fails here: no fallback to its table."""
+        return self.listed_projects()[0]
+
+    def listed_projects(self):
+        """hive's projects in its order, and how many names were left out. A hive without --json
+        fails here: no fallback to its table."""
         names = [
             item.get("project")
             for item in records(run_json([self.hive, "projects", "--json"]))
@@ -291,7 +295,7 @@ class Sources:
                 "hive projects listed %s project names that are not plain names: left out",
                 len(names) - len(kept),
             )
-        return kept
+        return kept, len(names) - len(kept)
 
     def messageable(self):
         listed = records(run_json([self.hive, "cos", "list", "--json"]))
@@ -321,7 +325,7 @@ class Sources:
         """GET /phone/v1/overview's plaintext; SourceError only when the project list fails."""
         warnings = []
         with ThreadPoolExecutor(max_workers=16) as pool:
-            projects = pool.submit(self.projects)
+            projects = pool.submit(self.listed_projects)
             messageable = pool.submit(self.messageable)
             now = pool.submit(run_json, [self.deck, "now", "--json"])
             day = pool.submit(
@@ -339,7 +343,9 @@ class Sources:
             else:
                 lcs = None
                 warnings.append(LCS_NOT_HTTPS)
-            names = projects.result()
+            names, left_out = projects.result()
+            if left_out:
+                warnings.append(PROJECT_LEFT_OUT)
             rooms = {name: pool.submit(self.report, name) for name in names}
             cos = set(self.result(messageable, warnings, MESSAGEABLE_FAILED) or ())
             threads = {
@@ -662,6 +668,7 @@ LCS_NOT_HTTPS = (
     "lcs is not configured with an HTTPS address: lcs items are missing from this list."
 )
 LCS_FAILED = "lcs did not answer: lcs items are missing from this list."
+PROJECT_LEFT_OUT = "A project name hive listed is not a plain name: it is left out."
 LCS_UNMATCHED = (
     "lcs did not answer in time for every item: some lcs items show under no project."
 )

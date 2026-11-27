@@ -709,6 +709,7 @@ def test_a_project_name_that_is_not_plain_is_left_out_and_the_others_still_work(
     assert caplog.text.count("4 project names that are not plain names") == 1
     overview = sources.overview()
     assert [p["project"] for p in overview["projects"]] == ["lantern", "deck", "meadow"]
+    assert overview["warnings"] == [phone_sources.PROJECT_LEFT_OUT]
     assert not any(
         "-x" in call["argv"] or "deck; rm" in call["argv"] for call in calls(log)
     )
