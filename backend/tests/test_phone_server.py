@@ -291,3 +291,32 @@ def test_a_connection_without_a_request_head_is_closed_after_5_seconds():
         for connection in (quiet, half, again):
             connection.close()
         running.stop()
+
+
+def test_stalled_bodies_from_the_pinned_address_are_closed_and_cannot_lock_the_phone_out():
+    """F2438: well-formed headers need no key, so anything at the phone's address could hold 15 of
+    the 16 slots with bodies that never finish, before any signature check, and the phone's own
+    request would make the 16th."""
+    running = Running()
+    head = (
+        "POST /phone/v1/send HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+        f"X-Phone-Time: {int(time.time())}\r\nX-Phone-Signature: {b64(bytes(32))}\r\n"
+        "Content-Length: 1000\r\n"
+    )
+    stalled = silent("::1", running.port, 15)
+    for connection in stalled:
+        nonce = f"X-Phone-Nonce: {b64(os.urandom(16))}\r\n\r\n"
+        connection.sendall((head + nonce).encode() + b'{"sealed":"')
+    try:
+        time.sleep(0.3)
+        # The test can fail: while they stall, the phone is locked out.
+        status, signature, _ = signed_overview(running.port)
+        assert (status, signature) == (503, None)
+        assert all(closed_by_peer(connection, 6) for connection in stalled)
+        status, signature, _ = signed_overview(running.port)
+        assert status == 200
+        assert signature
+    finally:
+        for connection in stalled:
+            connection.close()
+        running.stop()

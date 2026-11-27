@@ -228,7 +228,7 @@ fixtures that build tiny JSONL transcripts):
 | `test_claude.py` | Claude adapter filtering and incremental sync |
 | `test_phone_app.py` | The listener's checks in order, signatures, seals, the three routes, limits, the 6 MiB cap, the vectors through the listener's own code |
 | `test_phone_sources.py` | The overview from fake hive, deck, claude and lcs: tells, reports, running, permission prompts, lcs items, each source failing alone, the subprocess environment |
-| `test_phone_server.py` | Configuration checks, the fail-closed bind of both families, second binds refused, unpinned peers dropped at accept, heads late by 5 s closed (real uvicorn on loopback) |
+| `test_phone_server.py` | Configuration checks, the fail-closed bind of both families, second binds refused, unpinned peers dropped at accept, requests (head or body) not whole within 5 s closed (real uvicorn on loopback) |
 | `test_phone_key.py` | `just phone-key`'s guards and its keychain write, the listener's keychain read (fake `security`) |
 | `test_phone_scripts.py` | `check_phone.sh` (stale state, squatters) and `run_phone.sh` (notification, state) |
 | `test_deck.py` | Deck endpoints with a fake deck script: filters, validation, 502 cases |

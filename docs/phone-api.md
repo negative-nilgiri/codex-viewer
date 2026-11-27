@@ -12,7 +12,8 @@ Version: **v0.6** (draft: what building the Mac side settled, SHE-1138)
     (`hive cos settle`, SHE-1142, F2342), no longer until the owner next writes. A settle row is
     never an item itself.
   - N2 is built and tested: uvicorn's h11 protocol, subclassed, closes an unpinned peer's
-    connection at accept and a connection whose request head is late by 5 seconds.
+    connection at accept, and a connection whose request, head and body, is not whole within
+    5 seconds.
   - The listener's state file is in the viewer's private run folder, not in `data/`, so the PID
     `just health` trusts cannot be written by a worker. It can also say `starting`.
   - A thread over the 6 MiB envelope cap loses messages from its far end, with `truncated: true`.
@@ -490,14 +491,17 @@ process, from this repository's backend package. It is not the viewer's backend 
       `connection_made` reads the transport's peer address and closes the transport at once
       unless it is one of the phone's two pinned addresses. Unpinned peers are then never counted
       or parsed.
-    - The same subclass starts a deadline when the connection is made: if the request head has not
-      fully arrived within 5 seconds, the connection is closed. This bounds a pinned peer's
-      half-sent request too.
+    - The same subclass starts a deadline when the connection is made, and again after each
+      response: if the whole request, head and body, has not arrived within 5 seconds, the
+      connection is closed. A request that has fully arrived is left alone while the listener
+      answers it. Without the body in the deadline, anything at the phone's address could hold
+      15 slots with bodies that never finish, before any signature check, and lock the phone out
+      (F2438).
     - **Built and tested (v0.6):** 16 silent connections from a local process leave the phone's
       request answered, and the same test against uvicorn's own h11 protocol gets 503. A silent
-      connection, a half-sent head, and a half-sent second head on a kept-alive connection are
-      closed after 5 seconds. A half-sent *body* is not bounded; only the pinned phone can send
-      one.
+      connection, a half-sent head, a half-sent second head on a kept-alive connection, and 15
+      half-sent bodies from the pinned address are all closed after 5 seconds, and the phone's
+      request is then answered.
 - **Never `SO_REUSEPORT`** (security review S2). With it, a worker can bind the same address and
   port while the listener runs, and take every connection (shown, T3). The sockets may set
   `SO_REUSEADDR`, as uvicorn does; that lets no one bind the same address (shown, T2). No uvicorn

@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 TAILSCALE_V4 = ipaddress.ip_network("100.64.0.0/10")
 TAILSCALE_V6 = ipaddress.ip_network("fd7a:115c:a1e0::/48")
-HEAD_SECONDS = 5
+REQUEST_SECONDS = 5
 BIND_ATTEMPTS = 30
 
 
@@ -120,16 +120,17 @@ def bind_both(addresses, port, attempts=BIND_ATTEMPTS, interval=1.0):
     raise BindError(reason)
 
 
-def pinned_protocol(peers, head_seconds=HEAD_SECONDS):
+def pinned_protocol(peers, request_seconds=REQUEST_SECONDS):
     """uvicorn's h11 protocol, closing an unpinned peer's connection as soon as it is accepted,
-    before uvicorn counts it toward limit_concurrency (N2), and any connection whose request head
-    has not arrived within head_seconds."""
+    before uvicorn counts it toward limit_concurrency (N2), and any connection whose request, head
+    and body, has not fully arrived within request_seconds of the connection or of the last
+    response: a stalled body would otherwise hold a slot before any signature check (F2438)."""
     allowed = frozenset(peers)
     log_refusal = OncePerMinute()
 
     class PinnedH11Protocol(H11Protocol):
         dropped = False
-        head_timer = None
+        request_timer = None
 
         def connection_made(self, transport):
             peer = (transport.get_extra_info("peername") or ("",))[0]
@@ -147,27 +148,31 @@ def pinned_protocol(peers, head_seconds=HEAD_SECONDS):
                     )
                 return
             super().connection_made(transport)
-            self.arm_head_timer()
+            self.arm_request_timer()
 
         def connection_lost(self, exc):
             if self.dropped:
                 return
-            if self.head_timer is not None:
-                self.head_timer.cancel()
+            if self.request_timer is not None:
+                self.request_timer.cancel()
             super().connection_lost(exc)
 
         def on_response_complete(self):
             super().on_response_complete()
-            self.arm_head_timer()
+            self.arm_request_timer()
 
-        def arm_head_timer(self):
-            if self.head_timer is not None:
-                self.head_timer.cancel()
-            self.head_timer = self.loop.call_later(head_seconds, self.head_late)
+        def arm_request_timer(self):
+            if self.request_timer is not None:
+                self.request_timer.cancel()
+            self.request_timer = self.loop.call_later(
+                request_seconds, self.request_late
+            )
 
-        def head_late(self):
-            # IDLE: no request head yet, either on a new connection or after a response.
-            if self.conn.their_state is h11.IDLE and not self.transport.is_closing():
+        def request_late(self):
+            # IDLE: no head yet; SEND_BODY: a body still arriving. DONE: the app is answering,
+            # which may take a whole overview build, so it is left alone.
+            late = self.conn.their_state in (h11.IDLE, h11.SEND_BODY)
+            if late and not self.transport.is_closing():
                 self.transport.close()
 
     return PinnedH11Protocol
