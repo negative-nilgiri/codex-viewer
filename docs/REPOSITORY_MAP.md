@@ -21,7 +21,7 @@ Markdown documents (read-only) ──────┘              vite preview s
 
 - Backend: Python 3.14, FastAPI, standard-library `sqlite3`, managed with `uv`.
 - Frontend: React 19 + TypeScript + Vite (React Compiler enabled), `react-virtuoso`.
-- Runtime: native processes on `127.0.0.1`, started by `scripts/run_viewer.sh` through `just up` (background) or `just serve` (foreground): uvicorn on `VIEWER_API_PORT` (41731) and `vite preview` on `VIEWER_PORT` (41730), which proxies `/api`.
+- Runtime: native processes on `127.0.0.1`, started by `scripts/run_viewer.sh` through `just up` (background) or `just serve` (foreground): uvicorn on `VIEWER_API_PORT` (41731) and `vite preview` on `VIEWER_PORT` (41730), which proxies `/api`. `run_viewer.sh` writes its PID to `viewer.pid` in its run folder `VIEWER_RUN_DIR` (default `~/.hive/viewer`, mode 0700 and yours or it refuses to start): `just up`/`down`/`restart`/`health` act only on that instance (`scripts/viewer_pid.sh`), never by process pattern.
 
 ## Vocabulary (the code is inconsistent, so read this)
 
@@ -52,7 +52,7 @@ Markdown documents (read-only) ──────┘              vite preview s
 │   └── session_metadata.example.json
 ├── backend/                  FastAPI app, CLI, tests   (see "Backend")
 ├── frontend/                 React SPA                 (see "Frontend")
-├── scripts/                  run_viewer.sh (runs both servers and the phone listener), run_phone.sh and check_phone.sh (the phone listener's supervisor and health check), session_title.py, count_session_messages.py
+├── scripts/                  run_viewer.sh (runs both servers and the phone listener), viewer_pid.sh (this instance's PID for up, down and health), run_phone.sh and check_phone.sh (the phone listener's supervisor and health check), session_title.py, count_session_messages.py
 ├── docs/                     This map; phone-api.md, the iPhone app's API contract (SHE-1137), built by `phone/`
 ├── metadata/                 Writable: session_metadata.json (titles, hidden)   (contents gitignored)
 ├── bookmarks/                Writable: bookmark backups                          (gitignored)
@@ -209,7 +209,7 @@ source copy of a session (original and archive) shares them.
 | Change document listing or loading | `documents.py`, `DocumentViewer.tsx` |
 | Change archive format | `archive.py` and `adapters/archive.py` together (header, footer, checksum must agree) |
 | Change ports, paths, or environment (incl. `VIEWER_DECK`, `VIEWER_RUN_DIR`) | `justfile` (ports, `VIEWER_*` paths), `.env.example`, `config.py` |
-| Change how the app is started or stopped | `scripts/run_viewer.sh`, `justfile` (`up`, `down`, `serve`, `health`) |
+| Change how the app is started or stopped | `scripts/run_viewer.sh`, `scripts/viewer_pid.sh`, `justfile` (`up`, `down`, `serve`, `health`) |
 | Change the iPhone app's listener | `docs/phone-api.md` first, then `phone/`, `scripts/run_phone.sh`, `scripts/check_phone.sh`, the `test_phone_*.py` files |
 | Change reverse proxy or static serving | `frontend/vite.config.ts` |
 | Add a CLI command | `cli.py` (and a `justfile` recipe) |
@@ -233,6 +233,7 @@ fixtures that build tiny JSONL transcripts):
 | `test_phone_scripts.py` | `check_phone.sh` (stale state, squatters) and `run_phone.sh` (notification, state) |
 | `test_deck.py` | Deck endpoints with a fake deck script: filters, validation, 502 cases |
 | `test_archive.py` | Archive round trip and tamper detection |
+| `test_justfile.py` | The run folder: `run_viewer.sh` refuses a non-private one, makes it 0700, refuses a second viewer there, removes its `viewer.pid` on exit; `just down` stops only its own instance (not another instance, a look-alike, a reused PID; an unreaped one counts as stopped); `just up` refuses a silent one; `just health` fails for another viewer on its port |
 | `test_phone_vector.py` | Recomputes `docs/phone-api.md`'s test vectors (key derivation, signing, sealed envelopes) and checks ChaCha20-Poly1305 against RFC 8439 |
 
 The frontend has no unit tests. Its check is lint plus the TypeScript/Vite build.

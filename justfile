@@ -13,8 +13,9 @@ export VIEWER_BOOKMARKS_DIRECTORY := "bookmarks"
 export VIEWER_ARCHIVES_DIRECTORY := env_var_or_default("VIEWER_ARCHIVES_ROOT", "archives")
 export VIEWER_DOCUMENTS_DIRECTORY := env_var_or_default("VIEWER_DOCUMENTS_ROOT", "documents")
 export VIEWER_DECK := env_var_or_default("VIEWER_DECK", home_directory() / ".cargo/bin/deck")
-# The viewer's private run folder (mode 0700, made by run_viewer.sh). It holds the phone listener's state, so
-# no worker can forge the PID just health trusts (F2413). Absolute, because recipes and scripts share it.
+# The viewer's private run folder (mode 0700, made by run_viewer.sh): one per instance. It holds viewer.pid,
+# by which up, down and health find this instance only, and the phone listener's state, so no worker can
+# forge a PID they trust (F2413, F2426). Absolute, because recipes and scripts share it.
 export VIEWER_RUN_DIR := absolute_path(env_var_or_default("VIEWER_RUN_DIR", home_directory() / ".hive/viewer"))
 # The iPhone app's listener (docs/phone-api.md): its port on the Mac's two tailnet addresses, which .env sets
 # (VIEWER_PHONE_BIND, VIEWER_PHONE_BIND6, VIEWER_PHONE_PEER, VIEWER_PHONE_PEER6; it runs only when all are set).
@@ -22,9 +23,6 @@ export VIEWER_PHONE_PORT := env_var_or_default("VIEWER_PHONE_PORT", "41732")
 export VIEWER_PHONE_STATE := VIEWER_RUN_DIR / "phone.state"
 export VIEWER_HIVE := env_var_or_default("VIEWER_HIVE", home_directory() / ".cargo/bin/hive")
 export VIEWER_CLAUDE := env_var_or_default("VIEWER_CLAUDE", home_directory() / ".local/bin/claude")
-
-# The process started by serve and up. [r] keeps pgrep from matching a command line that contains this pattern.
-viewer_process := "bash .*scripts/[r]un_viewer.sh"
 
 # List the available commands.
 default:
@@ -76,10 +74,16 @@ serve: setup build
 up: setup
     #!/usr/bin/env bash
     set -eu
-    if pgrep -f '{{viewer_process}}' >/dev/null; then
-        echo "The viewer is already running. Use just restart to rebuild and restart it."
-        scripts/check_phone.sh || { echo "The phone listener isn't serving; the viewer keeps running. Free the port, then just restart." >&2; exit 1; }
-        exit 0
+    healthy() { curl --fail --silent --output /dev/null "http://127.0.0.1:$VIEWER_PORT/api/health"; }
+    # Only this instance's viewer counts (its PID file in VIEWER_RUN_DIR), never another viewer on the Mac.
+    if pid=$(scripts/viewer_pid.sh); then
+        if healthy; then
+            echo "The viewer is already running. Use just restart to rebuild and restart it."
+            scripts/check_phone.sh || { echo "The phone listener isn't serving; the viewer keeps running. Free the port, then just restart." >&2; exit 1; }
+            exit 0
+        fi
+        echo "This viewer's run_viewer.sh (PID $pid) runs but isn't answering on port $VIEWER_PORT. Stop it with just down before starting." >&2
+        exit 1
     fi
     echo "Building the frontend..."
     if ! npm --prefix frontend run build > data/viewer.log 2>&1; then
@@ -89,7 +93,6 @@ up: setup
     fi
     nohup scripts/run_viewer.sh >> data/viewer.log 2>&1 &
     pid=$!
-    healthy() { curl --fail --silent --output /dev/null "http://127.0.0.1:$VIEWER_PORT/api/health"; }
     # Wait up to a minute, but stop waiting as soon as the script exits (for example, a port is taken).
     for _ in $(seq 120); do
         if ! kill -0 "$pid" 2>/dev/null || healthy; then break; fi
@@ -108,24 +111,26 @@ up: setup
     echo "The viewer didn't start. The full log is in data/viewer.log." >&2
     exit 1
 
-# Stop the viewer, whether it was started by up or serve.
+# Stop this instance's viewer (the one whose PID is in VIEWER_RUN_DIR), whether it was started by up or serve.
 [no-exit-message]
 down:
     #!/usr/bin/env bash
     set -eu
-    if ! pkill -f '{{viewer_process}}'; then
+    if ! pid=$(scripts/viewer_pid.sh); then
         echo "The viewer isn't running."
         exit 0
     fi
+    # || true: it may have exited since; the loop below sees it gone.
+    kill "$pid" 2>/dev/null || true
     for _ in $(seq 50); do
-        if ! pgrep -f '{{viewer_process}}' >/dev/null; then
+        # Not kill -0, which also succeeds on an exited process its parent has not reaped yet (a zombie).
+        if ! scripts/viewer_pid.sh >/dev/null; then
             echo "The viewer is stopped."
             exit 0
         fi
         sleep 0.2
     done
-    echo "The viewer didn't stop within 10 seconds. Still listening:" >&2
-    lsof -nP -iTCP:"$VIEWER_PORT" -iTCP:"$VIEWER_API_PORT" -sTCP:LISTEN >&2 || true
+    echo "The viewer (run_viewer.sh, PID $pid) didn't stop within 10 seconds. Stop it with: kill -9 $pid" >&2
     exit 1
 
 # Rebuild the frontend and restart the viewer in the background.
@@ -143,9 +148,10 @@ open:
 tailscale-serve: health
     @tailscale serve --bg --http=80 "$VIEWER_PORT"
 
-# Check the HTTP health endpoint.
+# Check that this instance's viewer runs (scripts/viewer_pid.sh) and answers on its port, then its phone listener.
 [no-exit-message]
 health:
+    @scripts/viewer_pid.sh >/dev/null || { echo "This viewer isn't running (no live run_viewer.sh in $VIEWER_RUN_DIR/viewer.pid). Start it with: just up" >&2; exit 1; }
     @curl --fail --silent --output /dev/null "http://127.0.0.1:$VIEWER_PORT/api/health" || { echo "The viewer isn't answering on port $VIEWER_PORT. Start it with: just up" >&2; exit 1; }
     @echo "The viewer is up on http://127.0.0.1:$VIEWER_PORT"
     @scripts/check_phone.sh || { echo "The phone listener isn't serving; the viewer keeps running. Free the port, then just restart." >&2; exit 1; }

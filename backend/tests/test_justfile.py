@@ -1,0 +1,234 @@
+import os
+import shutil
+import signal
+import subprocess
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+REPOSITORY = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture
+def folder():
+    path = Path(tempfile.mkdtemp(prefix="viewer-"))
+    yield path
+    shutil.rmtree(path)
+
+
+def viewer_env(folder, **overrides):
+    """The environment of a test viewer. Port 1: nothing listens there, so it never answers."""
+    return {
+        **os.environ,
+        "VIEWER_PORT": "1",
+        "VIEWER_API_PORT": "1",
+        "VIEWER_RUN_DIR": str(folder / "run"),
+        **overrides,
+    }
+
+
+def just(*arguments, env):
+    return subprocess.run(
+        ["just", "--justfile", str(REPOSITORY / "justfile"), *arguments],
+        cwd=REPOSITORY,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+def run_viewer(env):
+    return subprocess.run(
+        [str(REPOSITORY / "scripts" / "run_viewer.sh")],
+        cwd=REPOSITORY,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+def instance(folder, name):
+    """A viewer instance's private run folder, as run_viewer.sh makes it."""
+    path = folder / name
+    path.mkdir(mode=0o700)
+    return viewer_env(folder, VIEWER_RUN_DIR=str(path))
+
+
+def lookalike(folder):
+    """A process whose command line is 'bash .../scripts/run_viewer.sh', like a worker's viewer."""
+    script = folder / "scripts" / "run_viewer.sh"
+    script.parent.mkdir(exist_ok=True)
+    script.write_text("sleep 60\n")
+    return subprocess.Popen(["bash", str(script)], start_new_session=True)
+
+
+def end(*processes):
+    for process in processes:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+
+
+def require_ps():
+    try:
+        probe = subprocess.run(
+            ["ps", "-o", "command=", "-p", str(os.getpid())],
+            capture_output=True,
+            text=True,
+        )
+    except PermissionError as error:
+        pytest.skip(f"ps cannot list processes here: {error}")
+    if probe.returncode != 0:
+        pytest.skip(f"ps cannot list processes here: {probe.stderr.strip()}")
+
+
+def write_pid(env, pid):
+    (Path(env["VIEWER_RUN_DIR"]) / "viewer.pid").write_text(f"{pid}\n")
+
+
+def test_run_viewer_refuses_a_run_folder_that_is_not_private(folder):
+    """viewer.pid and phone.state are trusted only because no one else can write their folder."""
+    shared = folder / "shared"
+    shared.mkdir(mode=0o755)
+    shared.chmod(0o755)
+    result = run_viewer(viewer_env(folder, VIEWER_RUN_DIR=str(shared)))
+    assert result.returncode == 1
+    assert "must be yours with mode 0700" in result.stderr
+    assert list(shared.iterdir()) == []
+
+
+def test_run_viewer_makes_its_run_folder_private_and_removes_its_pid_file_on_exit(folder):
+    """A stub uv exits at once, as a backend that fails to start; the run still cleans up."""
+    stub = folder / "bin" / "uv"
+    stub.parent.mkdir()
+    stub.write_text("#!/bin/sh\nexit 1\n")
+    stub.chmod(0o755)
+    run = folder / "run"
+    env = viewer_env(
+        folder, PATH=f"{stub.parent}:{os.environ['PATH']}", VIEWER_PHONE_BIND=""
+    )
+    run_viewer(env)
+    assert run.stat().st_mode & 0o777 == 0o700
+    assert list(run.iterdir()) == []
+
+
+def test_run_viewer_refuses_to_start_beside_the_viewer_of_its_run_folder(folder):
+    """A second run would overwrite the first's PID file, then remove it on exit."""
+    require_ps()
+    env = instance(folder, "mine")
+    viewer = lookalike(folder)
+    write_pid(env, viewer.pid)
+    try:
+        result = run_viewer(env)
+    finally:
+        end(viewer)
+    assert result.returncode == 1
+    assert f"(run_viewer.sh, PID {viewer.pid}) already runs" in result.stderr
+    assert (Path(env["VIEWER_RUN_DIR"]) / "viewer.pid").read_text() == f"{viewer.pid}\n"
+
+
+def test_down_ignores_a_viewer_that_is_not_this_instance(folder):
+    """The live viewer, a worker's test viewer or a decoy: just down never stops another instance's."""
+    env = instance(folder, "mine")
+    other = lookalike(folder)
+    try:
+        result = just("down", env=env)
+        assert result.returncode == 0, result.stderr
+        assert "The viewer isn't running" in result.stdout
+        assert other.poll() is None
+    finally:
+        end(other)
+
+
+def test_down_stops_only_this_instance(folder):
+    require_ps()
+    first, second = instance(folder, "first"), instance(folder, "second")
+    first_viewer, second_viewer = lookalike(folder), lookalike(folder)
+    write_pid(first, first_viewer.pid)
+    write_pid(second, second_viewer.pid)
+    # Reaped as soon as it exits, as launchd reaps the viewer just up started under nohup.
+    reaper = threading.Thread(target=first_viewer.wait, daemon=True)
+    reaper.start()
+    try:
+        result = just("down", env=first)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "The viewer is stopped" in result.stdout
+        reaper.join(timeout=5)
+        assert first_viewer.returncode is not None
+        assert second_viewer.poll() is None
+    finally:
+        end(first_viewer, second_viewer)
+
+
+def test_down_counts_an_unreaped_viewer_as_stopped(folder):
+    """An exited process stays a zombie until its parent reaps it, and kill -0 still succeeds on it."""
+    require_ps()
+    env = instance(folder, "mine")
+    viewer = lookalike(folder)
+    write_pid(env, viewer.pid)
+    try:
+        # Nothing reaps the viewer while just down runs.
+        result = just("down", env=env)
+    finally:
+        end(viewer)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "The viewer is stopped" in result.stdout
+
+
+def test_down_does_not_signal_a_reused_pid(folder):
+    """A crash or reboot leaves the PID file; its PID may now be another program's."""
+    require_ps()
+    env = instance(folder, "mine")
+    other = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    write_pid(env, other.pid)
+    try:
+        result = just("down", env=env)
+        assert "The viewer isn't running" in result.stdout
+        assert other.poll() is None
+    finally:
+        end(other)
+
+
+def test_up_does_not_call_a_silent_viewer_already_running(folder):
+    """This instance's run_viewer.sh runs but does not answer: just up says so and exits 1."""
+    require_ps()
+    env = instance(folder, "mine")
+    viewer = lookalike(folder)
+    write_pid(env, viewer.pid)
+    try:
+        # --no-deps: setup would write .env and config/ into the repository.
+        result = just("--no-deps", "up", env=env)
+    finally:
+        end(viewer)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "already running" not in result.stdout
+    assert f"(PID {viewer.pid}) runs but isn't answering" in result.stderr
+
+
+def test_health_fails_when_this_instance_is_not_running_even_if_its_port_answers(folder):
+    """Another viewer on the same port (the live one, in a clone left on its defaults) is not this one."""
+
+    class Healthy(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Healthy)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    env = instance(folder, "mine")
+    try:
+        result = just("health", env={**env, "VIEWER_PORT": str(server.server_address[1])})
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert result.returncode != 0
+    assert "This viewer isn't running" in result.stderr

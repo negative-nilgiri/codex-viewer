@@ -134,6 +134,13 @@ the open session to follow new messages.
   `127.0.0.1`. The defaults are `41730` and `41731`; override either in `.env`.
 - The output of both servers goes to `data/viewer.log` (`just logs` follows it).
   If either server exits, the other one is stopped too.
+- A viewer is identified by its run folder, `VIEWER_RUN_DIR` (default
+  `~/.hive/viewer`, created with mode 0700): `run_viewer.sh` writes its PID to
+  `viewer.pid` there and refuses to start while that PID still runs.
+  `just up`, `just down`, `just restart` and `just health` act only on the
+  viewer named there (`scripts/viewer_pid.sh`), never on another viewer on the
+  Mac, such as one an agent runs from its own checkout with its own run folder
+  and ports.
 - The viewer stops when the computer restarts. Run `just up` again afterwards.
 - `just serve` runs the same thing in the current terminal until Ctrl-C.
 - Vite accepts `*.ts.net` host names, so `just tailscale-serve` (port 80 of the
