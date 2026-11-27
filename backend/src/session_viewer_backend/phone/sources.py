@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import subprocess
+import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -24,6 +25,9 @@ STORED = re.compile(r"^phone message #([0-9]+) stored for ")
 REPORTER = re.compile(r"run ([0-9]+)")
 KIND_ORDER = {"permission": 0, "cos": 1, "question": 2, "decision": 3}
 LCS_LIMIT = 250
+# The lcs part's whole budget in one build, items and sub-issues: the build's hive side takes up
+# to 20 s (hive projects, then the owner rooms), so the overview stays within about 25 s.
+LCS_SECONDS = 20.0
 
 OWNER_ITEMS = """
 query OwnerItems($decider: String!, $after: String) {
@@ -130,6 +134,8 @@ class Lcs:
     key: str | None
     post: object = None
     viewer_id: str | None = None
+    # time.monotonic() past which no call is made; each call gets only the time left.
+    deadline: float | None = None
 
     @classmethod
     def from_settings(cls, settings_file=None):
@@ -157,9 +163,14 @@ class Lcs:
         if not self.usable:
             raise SourceError("lcs is not configured over HTTPS")
         body = json.dumps({"query": query, "variables": variables}).encode()
+        timeout = TIMEOUT_SECONDS
+        if self.deadline is not None:
+            timeout = min(timeout, self.deadline - time.monotonic())
+            if timeout <= 0:
+                raise SourceError("lcs ran out of the build's time")
         try:
             answer = (self.post or post_https)(
-                self.url.rstrip("/") + "/graphql", self.key, body
+                self.url.rstrip("/") + "/graphql", self.key, body, timeout
             )
             result = json.loads(answer)
         except Exception as error:
@@ -217,7 +228,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def post_https(url, key, body):
+def post_https(url, key, body, timeout=TIMEOUT_SECONDS):
     request = urllib.request.Request(
         url,
         data=body,
@@ -229,7 +240,7 @@ def post_https(url, key, body):
         },
     )
     with urllib.request.build_opener(_NoRedirect).open(
-        request, timeout=TIMEOUT_SECONDS
+        request, timeout=timeout
     ) as response:
         return response.read(8 * 1024 * 1024)
 
@@ -335,10 +346,16 @@ class Sources:
                     or [],
                 )
             if lcs is not None:
-                items, more = self.result(lcs, warnings, LCS_FAILED) or ([], False)
+                items, more, unmatched = self.result(lcs, warnings, LCS_FAILED) or (
+                    [],
+                    False,
+                    False,
+                )
                 needs += items
                 if more:
                     warnings.append(LCS_MORE)
+                if unmatched:
+                    warnings.append(LCS_UNMATCHED)
             running = self.running(now, warnings)
             reports = {
                 name: self.result(
@@ -514,7 +531,10 @@ class Sources:
 
     def lcs_items(self, month):
         """Open lcs proposals and questions the owner decides, each matched to a hive project, and
-        whether lcs has more than LCS_LIMIT."""
+        whether lcs has more than LCS_LIMIT, and whether some items were left unmatched for lack
+        of time. Past LCS_SECONDS, reading the items fails (LCS_FAILED); matching them leaves
+        the rest with project null (LCS_UNMATCHED)."""
+        self.lcs.deadline = time.monotonic() + LCS_SECONDS
         nodes, more = self.lcs.owner_items()
         try:
             sessions = records(month.result(), "sessions")
@@ -529,6 +549,8 @@ class Sources:
                 run_ref.get("project"), str
             ):
                 projects.setdefault(session["issue"], run_ref["project"])
+        # Sub-issues per issue id, for this build: several items often share one issue.
+        children, unmatched = {}, []
         items = []
         for node in nodes:
             kind = {"proposal": "decision", "question": "question"}.get(
@@ -547,7 +569,9 @@ class Sources:
                 {
                     "id": f"lcs:{owner}:{number}"[:200],
                     "kind": kind,
-                    "project": self.lcs_project(node.get("issue"), projects),
+                    "project": self.lcs_project(
+                        node.get("issue"), projects, children, unmatched
+                    ),
                     "title": first_line(str(node.get("title") or ""), 300),
                     "detail": (". ".join(parts) + ".") if parts else "",
                     "since": utc(node.get("createdAt")),
@@ -557,20 +581,32 @@ class Sources:
                     else None,
                 }
             )
-        return items, more
+        return items, more, bool(unmatched)
 
-    def lcs_project(self, issue, projects):
-        """The project of the newest hive run on the issue, else on one of its direct sub-issues."""
+    def lcs_project(self, issue, projects, children, unmatched):
+        """The project of the newest hive run on the issue, else on one of its direct sub-issues;
+        None, noted in unmatched, when its sub-issues cannot be read in the time left."""
         if not isinstance(issue, dict) or not isinstance(issue.get("identifier"), str):
             return None
         if issue["identifier"] in projects:
             return projects[issue["identifier"]]
         if not isinstance(issue.get("id"), str):
             return None
-        children = set(self.lcs.sub_issues(issue["id"]))
+        if issue["id"] not in children:
+            try:
+                children[issue["id"]] = set(self.lcs.sub_issues(issue["id"]))
+            except SourceError as failure:
+                logger.warning("%s", failure)
+                unmatched.append(issue["id"])
+                return None
         # projects keeps deck's newest-first order, so the first child found is the newest run.
         return next(
-            (project for found, project in projects.items() if found in children), None
+            (
+                project
+                for found, project in projects.items()
+                if found in children[issue["id"]]
+            ),
+            None,
         )
 
 
@@ -614,6 +650,9 @@ LCS_NOT_HTTPS = (
     "lcs is not configured with an HTTPS address: lcs items are missing from this list."
 )
 LCS_FAILED = "lcs did not answer: lcs items are missing from this list."
+LCS_UNMATCHED = (
+    "lcs did not answer in time for every item: some lcs items show under no project."
+)
 LCS_MORE = "lcs has more than 250 open items for you: only the first 250 are listed."
 DECK_FAILED = "deck did not answer: what is running now is missing."
 AGENTS_FAILED = "Claude Code's session check did not answer: sessions waiting on a permission prompt may be missing."

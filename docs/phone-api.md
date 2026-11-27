@@ -27,7 +27,7 @@ Version: **v0.6** (draft: what building the Mac side settled, SHE-1138)
   - The 16 KiB text limit cannot be reached within 4000 characters (at most 16,000 bytes); the
     listener checks it all the same.
   - An overview build can take up to about 25 seconds, not 12: the owner rooms and threads are
-    read once `hive projects` has answered, and lcs can take several pages.
+    read once `hive projects` has answered. lcs, read meanwhile, has 20 seconds in all.
 - **v0.5** (2026-11-26): the sealed-envelope test vector, and six clarifications settled with the
   laptop side (SHE-1138). **No route, field or error code changes.** The clarifications pin down
   behaviour v0.4 left open, so an app built strictly from v0.4 may need to adjust to them.
@@ -832,8 +832,9 @@ X-Phone-Signature: 0b7cQ8m3...
 - The Mac builds the answer at most once every 15 seconds. A call within 15 seconds of the last
   build gets the same JSON again, with the same `at`.
 - The build runs its sources in parallel, each with a 10-second timeout, so a call answers within
-  about 25 seconds at worst: the owner rooms and threads wait for `hive projects`, and lcs can take
-  several pages.
+  about 25 seconds at worst: the owner rooms and threads wait for `hive projects` (10 + 10 s), and
+  the lcs part, run meanwhile, has 20 seconds in all
+  ([lcs through its GraphQL API](#lcs-through-its-graphql-api), "Failure").
 - The app refreshes when a screen opens and on pull-to-refresh. It polls no more than once every
   60 seconds while in the foreground, and never in the background (push is SHE-1141).
 
@@ -1040,7 +1041,8 @@ manager's check of 2026-11-26).
   `pageInfo.hasNextPage` is true. The listener stops at 250 items and adds a warning.
 - **Sub-issues** (for [lcs items to projects](#lcs-items-to-hive-projects)): `Issue` has no
   children field. The listener reads them with `issues(filter: {parent: {id: {eq: <id>}}})`, the
-  parent's id coming from the item's `issue { id }`.
+  parent's id coming from the item's `issue { id }`. Each issue's sub-issues are read once per
+  build, however many items it has.
 
 The query:
 
@@ -1079,6 +1081,12 @@ query OwnerItems($decider: String!, $after: String) {
 - **A read-only key:** SHE-1138 asks for a read-only lcs key, if lcs can issue one (not checked).
 - **Failure:** a timeout (10 s), an HTTP error or a GraphQL `errors` array leaves the lcs items out
   and adds a warning. The rest of the overview still answers.
+- **Time:** the lcs part has 20 seconds in all per build, and each call gets only the time left.
+  - Reading the items past it is a failure as above: no lcs item, the warning
+    `lcs did not answer: lcs items are missing from this list.`
+  - Matching them to projects past it (or a sub-issue call that fails) leaves the remaining
+    items with `project: null`, which the app shows under "Other", and adds the warning
+    `lcs did not answer in time for every item: some lcs items show under no project.`
 
 ### lcs items are not authenticated
 

@@ -3,6 +3,7 @@
 import json
 import stat
 import threading
+import time
 import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -216,14 +217,21 @@ NODES = [
 
 
 class FakeLcs:
-    def __init__(self, nodes=NODES, pages=1, fail=None):
+    def __init__(self, nodes=NODES, pages=1, fail=None, slow=None, delay=0.0):
         self.calls, self.nodes, self.pages, self.fail = [], nodes, pages, fail
+        # Calls whose query holds `slow` take `delay` seconds, as a slow lcs would.
+        self.slow, self.delay, self.timeouts = slow, delay, []
 
-    def __call__(self, url, key, body):
+    def __call__(self, url, key, body, timeout):
         request = json.loads(body)
         self.calls.append((url, key, request))
+        self.timeouts.append(timeout)
         if self.fail:
             raise self.fail
+        if self.slow and self.slow in request["query"]:
+            time.sleep(min(self.delay, timeout))
+            if self.delay > timeout:
+                raise TimeoutError("timed out")
         if "viewer" in request["query"]:
             return json.dumps({"data": {"viewer": {"id": "user-1"}}}).encode()
         if "SubIssues" in request["query"]:
@@ -751,3 +759,63 @@ def test_post_https_never_follows_a_redirect():
             server.shutdown()
             server.server_close()
     assert received == []
+
+
+def lcs_node(number, issue_id):
+    return {
+        "kind": "question",
+        "reference": f"SHE-{number} Q1",
+        "title": f"Question {number}",
+        "createdAt": "2026-11-26T09:41:12Z",
+        "issue": {"id": issue_id, "identifier": f"SHE-{number}"},
+        "botActor": None,
+        "decideBy": None,
+        "neededBy": None,
+    }
+
+
+def test_sub_issues_are_read_once_per_issue_in_a_build(tmp_path):
+    nodes = [lcs_node(3000 + n, "i-3000") for n in range(3)]
+    fake = FakeLcs(nodes=nodes)
+    sources, _ = make_sources(
+        tmp_path, lcs=Lcs("https://lcs.example.com/api", "k", fake)
+    )
+    overview = sources.overview()
+    assert [i["project"] for i in overview["needs"] if i["kind"] == "question"] == [
+        "lantern"
+    ] * 3
+    assert sum("SubIssues" in request["query"] for _, _, request in fake.calls) == 1
+
+
+def test_past_the_lcs_budget_the_remaining_items_have_no_project(tmp_path, monkeypatch):
+    monkeypatch.setattr(phone_sources, "LCS_SECONDS", 1.5)
+    nodes = [lcs_node(4000 + n, f"i-{n}") for n in range(10)]
+    fake = FakeLcs(nodes=nodes, slow="SubIssues", delay=0.4)
+    sources, _ = make_sources(
+        tmp_path, lcs=Lcs("https://lcs.example.com/api", "k", fake)
+    )
+    started = time.monotonic()
+    overview = sources.overview()
+    lcs_items = [i for i in overview["needs"] if i["kind"] == "question"]
+    assert len(lcs_items) == 10
+    assert all(i["project"] is None for i in lcs_items)
+    assert phone_sources.LCS_UNMATCHED in overview["warnings"]
+    lookups = sum("SubIssues" in request["query"] for _, _, request in fake.calls)
+    assert 2 <= lookups < 10
+    # Every call got only the time left, never more than the budget.
+    assert max(fake.timeouts) <= 1.5
+    assert time.monotonic() - started < 1.5 + 2
+
+
+def test_past_the_lcs_budget_while_reading_items_lcs_items_are_left_out(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(phone_sources, "LCS_SECONDS", 1.0)
+    fake = FakeLcs(nodes=NODES * 20, pages=9, slow="OwnerItems", delay=0.4)
+    sources, _ = make_sources(
+        tmp_path, lcs=Lcs("https://lcs.example.com/api", "k", fake)
+    )
+    overview = sources.overview()
+    assert phone_sources.LCS_FAILED in overview["warnings"]
+    assert not [i for i in overview["needs"] if i["kind"] in ("question", "decision")]
+    assert sum("OwnerItems" in request["query"] for _, _, request in fake.calls) < 5
