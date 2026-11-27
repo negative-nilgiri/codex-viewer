@@ -55,6 +55,10 @@ DETAILS = {
 }
 
 
+class ClientLeft(Exception):
+    """The client closed its connection before its request had arrived: not a listener failure."""
+
+
 class Refused(Exception):
     def __init__(self, status, code, **extra):
         self.status, self.code, self.extra = status, code, extra
@@ -101,6 +105,7 @@ class PhoneApp:
         self.requests = deque()
         self.sends = deque()
         self.log_refusal = OncePerMinute()
+        self.log_departure = OncePerMinute()
         self.overview_lock = asyncio.Lock()
         self.overview_cache = None
 
@@ -109,7 +114,7 @@ class PhoneApp:
             return
         started = time.monotonic()
         status = await self.respond(scope, receive, send)
-        if status != 403:
+        if status not in (403, None):
             logger.info(
                 "%s %r %s %.0f ms",
                 scope["method"],
@@ -142,6 +147,13 @@ class PhoneApp:
             status, payload = await self.checked(scope, receive, headers, nonce)
         except Refused as refusal:
             status, payload = refusal.status, error(refusal.code, **refusal.extra)
+        except ClientLeft:
+            # Nothing to answer. Repeated, it is one line a minute, not one traceback each.
+            if self.log_departure(peer):
+                logger.info(
+                    "A client left before its request had arrived (logged at most once a minute)"
+                )
+            return None
         except Exception:
             logger.exception(
                 "The listener failed on %s %r", scope["method"], scope["path"][:200]
@@ -327,7 +339,7 @@ async def read_body(receive):
     while True:
         message = await receive()
         if message["type"] == "http.disconnect":
-            raise ConnectionError("the client left")
+            raise ClientLeft()
         body += message.get("body", b"")
         if len(body) > MAX_BODY:
             raise Refused(413, "too_large")

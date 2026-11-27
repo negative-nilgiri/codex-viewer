@@ -3,6 +3,7 @@
 Requests are built and responses checked with this file's own HMAC and the vector test's HKDF, not
 with the listener's code, so a shared bug cannot hide (docs/phone-api.md)."""
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -863,3 +864,41 @@ def test_the_log_has_no_header_body_or_text(phone, caplog):
         response.headers["x-phone-signature"],
     ):
         assert leaked not in caplog.text
+
+
+def test_a_client_that_leaves_mid_body_is_one_log_line_a_minute_without_a_traceback(
+    phone, caplog
+):
+    """A disconnect is not a listener failure: no 'failed', no traceback, no answer."""
+    _, _, _, listener = phone
+    caplog.set_level("INFO")
+    sent = []
+
+    async def receive():
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        sent.append(message)
+
+    async def leave():
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/phone/v1/send",
+            "raw_path": b"/phone/v1/send",
+            "query_string": b"",
+            "client": (PHONE6, 50000),
+            "headers": [
+                (b"x-phone-time", str(NOW).encode()),
+                (b"x-phone-nonce", b64(os.urandom(16)).encode()),
+                (b"x-phone-signature", b64(bytes(32)).encode()),
+            ],
+        }
+        await listener(scope, receive, send)
+
+    for _ in range(3):
+        asyncio.run(leave())
+    assert sent == []
+    assert caplog.text.count("A client left before its request had arrived") == 1
+    assert "Traceback" not in caplog.text
+    assert "failed" not in caplog.text
