@@ -264,7 +264,12 @@ class PhoneApp:
         if set(plaintext) - {"project", "text"} or not isinstance(text, str):
             raise Refused(422, "text_invalid")
         text = text.strip()
-        if not 1 <= len(text) <= 4000 or len(text.encode()) > MAX_TEXT_BYTES:
+        try:
+            size = len(text.encode())
+        except UnicodeEncodeError:
+            # JSON's \ud800 escape gives a lone surrogate, which no UTF-8 can carry.
+            raise Refused(422, "text_invalid") from None
+        if not 1 <= len(text) <= 4000 or size > MAX_TEXT_BYTES:
             raise Refused(422, "text_invalid")
         project = await self.known_project(plaintext)
         if project not in await source(self.sources.messageable):

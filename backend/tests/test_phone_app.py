@@ -596,6 +596,16 @@ def test_413_415_and_422_bodies(phone):
     ]
 
 
+@pytest.mark.parametrize("text", [b"a\\ud800b", b"\\udfff", b"\\ud83d"])
+def test_a_lone_surrogate_in_the_text_is_422_and_reaches_no_command(phone, text):
+    client, sources, *_ = phone
+    plaintext = b'{"project":"deck","text":"' + text + b'"}'
+    response, nonce = call(client, "POST", "/phone/v1/send", plaintext)
+    assert response.status_code == 422
+    assert opened(response, nonce)["error"] == "text_invalid"
+    assert not [c for c in sources.calls if c[0] == "send"]
+
+
 def test_an_unknown_project_reaches_no_command(phone):
     client, sources, *_ = phone
     for target, plaintext in (
