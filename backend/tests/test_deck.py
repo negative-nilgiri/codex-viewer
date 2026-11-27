@@ -29,14 +29,8 @@ def make_client(tmp_path, body, deck=None, timeout=10.0):
         tmp_path / "session_metadata.json",
         deck_command=str(deck),
         deck_timeout_seconds=timeout,
-        token_path=tmp_path / "token",
     )
-    settings.token_path.write_text("deck-test-token")
-    return TestClient(
-        create_app(settings),
-        base_url="http://127.0.0.1",
-        headers={"Authorization": "Bearer deck-test-token"},
-    )
+    return TestClient(create_app(settings), base_url="http://127.0.0.1")
 
 
 def prints(value):

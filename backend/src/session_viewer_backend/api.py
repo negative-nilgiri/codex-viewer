@@ -1,5 +1,3 @@
-import hmac
-import logging
 from contextlib import asynccontextmanager
 from typing import Literal
 
@@ -93,36 +91,6 @@ class AnnotationNoteInput(BaseModel):
 
 
 WRITE_HEADER = "X-Viewer-Write"
-# Set by the token page that vite.config.ts serves, only at https://<name>.ts.net
-# through tailscale serve; the Vite proxy forwards it. The old viewer_token name
-# is not accepted: a browser sent it to every 127.0.0.1 port (F2105).
-TOKEN_COOKIE = "__Host-viewer_token"
-
-logger = logging.getLogger(__name__)
-
-
-def read_token(path):
-    """The token, or None (every request refused) if the file is unreadable or empty."""
-    try:
-        token = path.read_text().strip()
-    except OSError as error:
-        logger.error("Cannot read the viewer token %s: %s", path, error.strerror)
-        return None
-    if not token:
-        logger.error("The viewer token %s is empty", path)
-        return None
-    return token
-
-
-def has_token(request: Request, token: str):
-    expected = token.encode()
-    scheme, _, value = request.headers.get("authorization", "").partition(" ")
-    if scheme.lower() == "bearer" and hmac.compare_digest(
-        value.strip().encode(), expected
-    ):
-        return True
-    cookie = request.cookies.get(TOKEN_COOKIE, "")
-    return hmac.compare_digest(cookie.encode(), expected)
 
 
 def create_app(settings: Settings | None = None):
@@ -175,16 +143,6 @@ def create_app(settings: Settings | None = None):
         TrustedHostMiddleware,
         allowed_hosts=["127.0.0.1", "localhost", "*.ts.net"],
     )
-
-    token = read_token(configured.token_path)
-
-    # Declared last, so it runs before every other check: without the token a
-    # request learns nothing, not even whether a route exists.
-    @application.middleware("http")
-    async def require_token(request: Request, call_next):
-        if token is None or not has_token(request, token):
-            return Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})
-        return await call_next(request)
 
     @application.get("/api/health")
     def health():

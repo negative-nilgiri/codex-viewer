@@ -25,8 +25,7 @@ UI or CLI use a separate writable directory.
 ## Requirements
 
 - [uv](https://docs.astral.sh/uv/) (it provides Python 3.14 for the backend)
-- Node.js 22.18 or newer and npm for the frontend (`npm test` runs TypeScript
-  directly)
+- Node.js and npm for the frontend
 - [`just`](https://just.systems/) to run the project commands
 - A directory containing Codex and/or Claude Code JSONL session files
 - A modern web browser
@@ -59,8 +58,7 @@ just setup
 
 This creates `.env` and `config/sources.toml` from the documented examples
 without overwriting existing files. Both are gitignored, so machine-specific
-paths and source names will not be committed. It also creates the viewer's
-access token (see [Open the viewer with its access token](#open-the-viewer-with-its-access-token)).
+paths and source names will not be committed.
 
 ### Example: one Codex sessions directory
 
@@ -122,105 +120,28 @@ Here:
 
 ```bash
 just up      # build the frontend, then start the viewer in the background
-just open    # open https://<this Mac's name>.ts.net in the default browser
+just open    # open http://127.0.0.1:41730 in the default browser
 just down    # stop it
 ```
-
-The viewer answers nothing without its access token: give it to the browser
-once, as below.
 
 The first page load discovers available sessions. Select one and press **Index
 session** to import its visible messages. Enable **Watch** only when you want
 the open session to follow new messages.
 
 - `just up` runs `scripts/run_viewer.sh` in the background: the backend (uvicorn)
-  on the Unix socket `VIEWER_API_SOCKET` and Vite's preview server on
-  `127.0.0.1:VIEWER_PORT`, which serves the built frontend and forwards `/api`
-  to the backend. The defaults are `~/.hive/viewer/api.sock` and `41730`;
-  override either in `.env`. The socket's folder is created with mode 0700, and
-  a stale socket file (after a crash or a reboot) is removed at start. Keep
-  `VIEWER_API_SOCKET` in a private folder such as `~/.hive/viewer`: the viewer
-  refuses to start unless the folder is yours with mode 0700, since the socket
-  and the `vite.pid` beside it are trusted because no one else can write there.
+  on `VIEWER_API_PORT` and Vite's preview server on `VIEWER_PORT`, which serves
+  the built frontend and forwards `/api` to the backend. Both bind to
+  `127.0.0.1`. The defaults are `41730` and `41731`; override either in `.env`.
 - The output of both servers goes to `data/viewer.log` (`just logs` follows it).
   If either server exits, the other one is stopped too.
 - The viewer stops when the computer restarts. Run `just up` again afterwards.
 - `just serve` runs the same thing in the current terminal until Ctrl-C.
-- `just tailscale-serve` serves the running viewer over HTTPS at
-  `https://<this Mac's name>.ts.net` (`tailscale serve --https=443` →
-  `VIEWER_PORT`), for the Mac's browser and the phone alike; Vite accepts
-  `*.ts.net` host names. It refuses to start when the viewer isn't answering.
-  `just open` opens that address; it needs `tailscale` and `jq`, and stops
-  with a message when `tailscale status` fails.
+- Vite accepts `*.ts.net` host names, so `just tailscale-serve` (port 80 of the
+  tailnet name → `VIEWER_PORT`) reaches the running viewer from a phone on the
+  tailnet. It refuses to start when the viewer isn't answering.
 
 After changing `.env`, `config/sources.toml`, or the application code, run
 `just restart`.
-
-### Open the viewer with its access token
-
-Both servers refuse every request without the viewer's access token (401, empty
-body): pages, assets and every `/api` route, `/api/health` included. Transcripts
-hold the owner's conversations, and anything on the Mac can reach `127.0.0.1`,
-agents in hive's sandbox included. The only thing served without it is the
-token page, `/token`.
-
-Browsers use the viewer only at `https://<this Mac's name>.ts.net`, through
-`just tailscale-serve`, never at `127.0.0.1` or `localhost`. A browser sends a
-cookie to every port of its host, so a cookie set at `127.0.0.1`, `localhost`
-or the tailnet IP would also go to any server an agent runs there. The cookie
-is Secure, so it never goes over plain HTTP, but it does go to every HTTPS port
-of the Mac's name: an agent can serve HTTPS on another port of that name with a
-certificate it made itself, which the browser warns about.
-
-- **Once, at install (the owner or their CoS, never an agent):** turn on HTTPS
-  certificates for the tailnet (Tailscale admin console, DNS page) before the
-  first `just tailscale-serve`. That publishes the Mac's tailnet name in public
-  certificate logs, permanently, so decide on the Mac's name in Tailscale
-  first. When upgrading from the plain-HTTP setup, switch the old mapping off:
-  `tailscale serve --http=80 off`.
-- **Never proceed past a certificate warning** for the Mac's name, on any
-  port: the real viewer's certificate never warns, and the page behind a
-  warning would receive the cookie.
-- **The token** is a random value in `~/.hive/viewer/token` (mode 0600; hive's
-  sandbox denies workers `~/.hive`). `just token` creates it when it is missing,
-  and `just setup`, `just up` and `just serve` run `just token`. It never
-  prints the token. `VIEWER_TOKEN_FILE` in `.env` points both servers at
-  another file; `just restart` after changing it.
-- **Give it to each browser once.** Type or paste it only at
-  `https://<this Mac's name>.ts.net/token`, with no port, on the Mac and on the
-  phone, and press **Open the viewer**. `pbcopy < ~/.hive/viewer/token` copies
-  it on the Mac; Universal Clipboard carries it to an iPhone. The page posts
-  the token, never puts it in a URL, and gets back a cookie
-  (`__Host-viewer_token`: Secure, HttpOnly, SameSite=Strict, 400 days, for that
-  host name only). At any other address (`127.0.0.1`, `localhost`, the tailnet
-  IP, or plain HTTP) the token page shows no form, answers 403, and sets no
-  cookie.
-- **Scripts on the Mac** call the backend on its socket with
-  `Authorization: Bearer <token>`:
-  `curl --unix-socket ~/.hive/viewer/api.sock http://127.0.0.1/api/health`
-  plus the header. Only the owner's processes can reach the socket. A
-  credential sent to `127.0.0.1:VIEWER_PORT` goes to whatever listens there,
-  including an agent's server while the viewer is down, so `just health` and
-  `just up` send none there. They first check that the viewer's own vite
-  preview is the port's only listener (its PID is in `vite.pid`, next to the
-  socket), then that it answers 401 asking for the token, then check the
-  backend on the socket, passing the token to curl on stdin so it never shows
-  in `ps`. `just tailscale-serve` runs `just health` first, so it never points
-  the Mac's name at another server.
-- **Restart window (accepted for now, SHE-1100 D2):** `tailscale serve`
-  forwards the browser's cookie to whatever holds `127.0.0.1:VIEWER_PORT`. A
-  browser left open while the viewer is down or restarting (the app polls
-  while **Watch** is on) could send it to an agent's server holding the port.
-  The check above narrows this; SHE-1147 closes it.
-- **Clients of the TCP port use `127.0.0.1`, never `localhost`:** an agent can
-  listen on `[::1]` at the same port, and `localhost` may resolve to it.
-- **Change the token:** delete the file, run `just token` and `just restart`,
-  then give the new token to each browser again. Browsers holding the old one
-  get 401. Change it too if it was ever given to a browser at `127.0.0.1`
-  (the old `viewer_token` cookie), since that cookie may have reached another
-  server.
-- SameSite=Strict means a link to the viewer from another site opens without
-  the cookie (a blank page): open the viewer from the address bar or a bookmark.
 
 ## Command shortcuts with `just`
 
@@ -239,7 +160,6 @@ Daily operation:
 
 ```bash
 just status      # same as just health
-just token       # create the access token if it is missing
 just logs
 just restart
 just down
@@ -601,12 +521,7 @@ is shown only in diagram mode and only when styled classes are present.
 
 Rendered HTML and Mermaid output are sanitized, so a transcript cannot run script
 in the viewer, and a Content-Security-Policy keeps remote images in transcripts
-from loading. Vite binds to `127.0.0.1` and the backend to a Unix socket under
-`~/.hive`, and both refuse every request without
-the access token: a plugin in `frontend/vite.config.ts` checks it before Vite's
-proxy and static files, and a middleware in the backend checks it again. The
-token page sets its cookie only at the `https://*.ts.net` address that
-`tailscale serve` proxies.
+from loading. Both servers bind to `127.0.0.1`.
 
 ## Synchronization and stored data
 
@@ -727,14 +642,6 @@ Its `visible messages` value is the count expected in SQLite after a successful
 sync. `jsonl lines` is larger because one transcript contains many kinds of
 records.
 
-### The browser shows a blank page
-
-The browser has no access token cookie for this host name, or an old one: the
-viewer answers 401 with an empty body. Open `https://<this Mac's name>.ts.net/token`
-and give it the token (see [Open the viewer with its access token](#open-the-viewer-with-its-access-token)).
-At `127.0.0.1` or `localhost` the viewer always answers 401 in a browser: use
-the `ts.net` address.
-
 ### The browser still shows an older frontend
 
 After `just restart`, reload the page so the browser fetches the new hashed
@@ -742,9 +649,7 @@ JavaScript and CSS assets.
 
 ## Development and tests
 
-Run the backend suite, frontend lint, the production TypeScript/Vite build, and
-the token gate's tests (`frontend/token.test.ts`, which starts `vite preview` on
-a spare port with its own token file):
+Run the backend suite, frontend lint, and the production TypeScript/Vite build:
 
 ```bash
 just test            # or just test-backend / just test-frontend
@@ -760,18 +665,11 @@ cd ../frontend
 npm ci
 npm run lint
 npm run build
-npm test
 ```
 
 ## HTTP API
 
-The React frontend uses these endpoints. Every request, `/api/health` included,
-needs the access token as `Authorization: Bearer <token>` or the `__Host-viewer_token`
-cookie; without it the answer is 401 with an empty body, before any other check.
-Vite serves the token page (`GET /token`, and `POST /token` with the form field
-`token`, which answers 303 with the cookie or 401). Unless the request came from
-`tailscale serve` over HTTPS (a `*.ts.net` Host and `X-Forwarded-Proto: https`),
-both answer 403 with no form and no cookie. The backend only accepts the Host
+The React frontend uses these endpoints. The backend only accepts the Host
 names `127.0.0.1`, `localhost` and `*.ts.net`, and refuses every write (anything
 but GET, HEAD or OPTIONS) that lacks the header `X-Viewer-Write: 1` with 403. It serves no
 `/docs`, `/redoc` or `/openapi.json`.

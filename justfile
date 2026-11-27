@@ -1,8 +1,9 @@
 set dotenv-load := true
 set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 
-# Browser port; override it in .env.
+# Browser port and API port; override either in .env.
 export VIEWER_PORT := env_var_or_default("VIEWER_PORT", "41730")
+export VIEWER_API_PORT := env_var_or_default("VIEWER_API_PORT", "41731")
 
 # Backend settings. Recipes run from this directory, so relative paths start here.
 export VIEWER_DATABASE := "data/viewer.sqlite3"
@@ -12,12 +13,6 @@ export VIEWER_BOOKMARKS_DIRECTORY := "bookmarks"
 export VIEWER_ARCHIVES_DIRECTORY := env_var_or_default("VIEWER_ARCHIVES_ROOT", "archives")
 export VIEWER_DOCUMENTS_DIRECTORY := env_var_or_default("VIEWER_DOCUMENTS_ROOT", "documents")
 export VIEWER_DECK := env_var_or_default("VIEWER_DECK", home_directory() / ".cargo/bin/deck")
-# The access token both servers require (SHE-1100). Under ~/.hive, which hive's sandbox denies to workers.
-# Absolute, because Vite runs from frontend/ and uvicorn from here.
-export VIEWER_TOKEN_FILE := absolute_path(env_var_or_default("VIEWER_TOKEN_FILE", home_directory() / ".hive/viewer/token"))
-# The backend's Unix socket, behind Vite's /api proxy. Not a TCP port: a worker that binds one while the
-# backend is down would receive the forwarded token (F2382); workers cannot reach or replace ~/.hive.
-export VIEWER_API_SOCKET := absolute_path(env_var_or_default("VIEWER_API_SOCKET", home_directory() / ".hive/viewer/api.sock"))
 
 # The process started by serve and up. [r] keeps pgrep from matching a command line that contains this pattern.
 viewer_process := "bash .*scripts/[r]un_viewer.sh"
@@ -27,7 +22,7 @@ default:
     @just --list
 
 # Create missing local configuration and install frontend dependencies, without overwriting anything.
-setup: token
+setup:
     #!/usr/bin/env bash
     set -eu
     if [[ ! -f .env ]]; then
@@ -54,17 +49,6 @@ setup: token
         npm --prefix frontend ci --silent
     fi
 
-# Create the access token file (mode 0600) if it is missing or empty. Never prints the token.
-token:
-    #!/usr/bin/env bash
-    set -eu
-    if [[ -s "$VIEWER_TOKEN_FILE" ]]; then exit 0; fi
-    umask 077
-    mkdir -p "$(dirname "$VIEWER_TOKEN_FILE")"
-    openssl rand -hex 32 > "$VIEWER_TOKEN_FILE"
-    chmod 600 "$VIEWER_TOKEN_FILE"
-    echo "Created the viewer's access token in $VIEWER_TOKEN_FILE."
-
 # Build the frontend into frontend/dist.
 build:
     @npm --prefix frontend run build
@@ -80,13 +64,8 @@ up: setup
     #!/usr/bin/env bash
     set -eu
     if pgrep -f '{{viewer_process}}' >/dev/null; then
-        # Any process can carry that command line, a worker's decoy too: only check_viewer.sh says it is ours.
-        if scripts/check_viewer.sh; then
-            echo "The viewer is already running. Use just restart to rebuild and restart it."
-            exit 0
-        fi
-        echo "A process looks like the viewer but isn't answering as this viewer. Find it with pgrep -fl run_viewer.sh and stop it (just down stops every match) before starting." >&2
-        exit 1
+        echo "The viewer is already running. Use just restart to rebuild and restart it."
+        exit 0
     fi
     echo "Building the frontend..."
     if ! npm --prefix frontend run build > data/viewer.log 2>&1; then
@@ -96,12 +75,13 @@ up: setup
     fi
     nohup scripts/run_viewer.sh >> data/viewer.log 2>&1 &
     pid=$!
+    healthy() { curl --fail --silent --output /dev/null "http://127.0.0.1:$VIEWER_PORT/api/health"; }
     # Wait up to a minute, but stop waiting as soon as the script exits (for example, a port is taken).
     for _ in $(seq 120); do
-        if ! kill -0 "$pid" 2>/dev/null || scripts/check_viewer.sh 2>/dev/null; then break; fi
+        if ! kill -0 "$pid" 2>/dev/null || healthy; then break; fi
         sleep 0.5
     done
-    if kill -0 "$pid" 2>/dev/null && scripts/check_viewer.sh; then
+    if kill -0 "$pid" 2>/dev/null && healthy; then
         echo "The viewer is up on http://127.0.0.1:$VIEWER_PORT"
         exit 0
     fi
@@ -127,7 +107,7 @@ down:
         sleep 0.2
     done
     echo "The viewer didn't stop within 10 seconds. Still listening:" >&2
-    lsof -nP -iTCP:"$VIEWER_PORT" -sTCP:LISTEN "$VIEWER_API_SOCKET" >&2 || true
+    lsof -nP -iTCP:"$VIEWER_PORT" -iTCP:"$VIEWER_API_PORT" -sTCP:LISTEN >&2 || true
     exit 1
 
 # Rebuild the frontend and restart the viewer in the background.
@@ -137,25 +117,18 @@ restart: down up
 logs:
     @tail -n 100 -f data/viewer.log
 
-# Open the viewer at its tailnet HTTPS address (see tailscale-serve) in the default browser. Needs tailscale and jq.
+# Open the viewer in the default browser.
 open:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    if ! name=$(tailscale status --json | jq -er '.Self.DNSName | rtrimstr(".") | select(. != "")'); then
-        echo "Could not read this Mac's tailnet name from tailscale status: is Tailscale running and logged in?" >&2
-        exit 1
-    fi
-    open "https://$name"
+    open "http://127.0.0.1:$VIEWER_PORT"
 
-# Serve the running viewer at https://<this Mac's name>.ts.net, the only address whose token page
-# sets the cookie (SHE-1100). Needs the tailnet's HTTPS certificates, which publish the Mac's name.
+# Serve the running viewer to the tailnet over plain HTTP (the tailnet has no HTTPS certificates).
 tailscale-serve: health
-    @tailscale serve --bg --https=443 "$VIEWER_PORT"
+    @tailscale serve --bg --http=80 "$VIEWER_PORT"
 
-# Check that this viewer is up: its own process holds VIEWER_PORT, and the backend answers (scripts/check_viewer.sh).
+# Check the HTTP health endpoint.
 [no-exit-message]
 health:
-    @scripts/check_viewer.sh || { echo "The viewer isn't up. Start it with: just up" >&2; exit 1; }
+    @curl --fail --silent --output /dev/null "http://127.0.0.1:$VIEWER_PORT/api/health" || { echo "The viewer isn't answering on port $VIEWER_PORT. Start it with: just up" >&2; exit 1; }
     @echo "The viewer is up on http://127.0.0.1:$VIEWER_PORT"
 
 alias status := health
@@ -187,11 +160,10 @@ test: test-backend test-frontend
 test-backend:
     @cd backend && uv run --frozen --group dev pytest -q
 
-# Run frontend lint, the production build and the token gate's tests.
+# Run frontend lint and the production build.
 test-frontend:
     @npm --prefix frontend run lint
     @npm --prefix frontend run build
-    @npm --prefix frontend test
 
 # List custom session titles.
 title-list:
