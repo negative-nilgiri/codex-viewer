@@ -234,7 +234,7 @@ fixtures that build tiny JSONL transcripts):
 | `test_deck.py` | Deck endpoints with a fake deck script: filters, validation, 502 cases |
 | `test_archive.py` | Archive round trip and tamper detection |
 | `test_justfile.py` | The run folder: `run_viewer.sh` refuses a non-private one, makes it 0700, refuses a second viewer there, removes its `viewer.pid` on exit; `just down` stops only its own instance (not another instance, a look-alike, a reused PID; an unreaped one counts as stopped); `just up` refuses a silent one; `just health` fails for another viewer on its port; a held `start.lock` refuses a second run, and a run leaves a `viewer.pid` that no longer holds its PID; a server's own exit marks the listener not serving and notifies once, `TERM` silently (stub checkout); an empty `VIEWER_RUN_DIR` counts as unset; a stuck viewer's `down` advice names its children |
-| `test_phone_vector.py` | Recomputes `docs/phone-api.md`'s test vectors (key derivation, signing, sealed envelopes) and checks ChaCha20-Poly1305 against RFC 8439 |
+| `test_phone_vector.py` | Recomputes `docs/phone-api.md`'s test vectors (key derivation, signing, sealed envelopes, v0.7's framing vector, relay token and session id, and the size cap) and checks ChaCha20-Poly1305 against RFC 8439 |
 
 The frontend has no unit tests. Its check is lint plus the TypeScript/Vite build.
 

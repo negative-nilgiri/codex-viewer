@@ -1,9 +1,41 @@
 # The iPhone app's API on the work Mac (SHE-1137)
 
-Version: **v0.6**: what SHE-1138 settled while building the Mac side (decisions in F2422)
+Version: **v0.7**: the app reaches the Mac through a public relay (SHE-1268; decisions SHE-1268 D1
+and F2954)
 
 ## Changelog
 
+- **v0.7** (2026-12-02): the app reaches the work Mac through a public WebSocket relay instead of
+  the tailnet (AT D75; SHE-1268's design, decided by SHE-1268 D1 and F2954). **The signed and
+  sealed message does not change:** the routes, the plaintexts, the request string, the
+  associated data, the response string and both v0.5 vectors carry over as they are. What the app
+  sees:
+  - **Framing:** each request travels as one WebSocket text frame to the relay, and each response
+    as one frame back, matched to its request by the nonce ([Framing](#framing)). The values of
+    v0.6's three `X-Phone-*` headers become the frame's `time`, `nonce` and `signature` fields. A
+    framing vector, built from v0.5's sealed-envelope vector, is added, and
+    `backend/tests/test_phone_vector.py` checks it.
+  - **Pairing:** one QR code holds the relay's URL and the app key, and nothing else. The relay
+    session id and the phone token are derived from the app key with HKDF (O2 B), with vector
+    rows ([Pairing](#pairing)).
+  - **Size:** the response envelope cap drops from 6 MiB to 1,048,439 bytes, so that a response
+    frame fits the relay's 1 MiB (O1 A). A thread pages through `truncated`; an overview over
+    the cap is a 502.
+  - **Removed error codes:** 403 `peer_refused`, 403 `origin_refused` and 415 `not_json`. Nothing
+    can produce them any more.
+  - **The relay's 401** means that the Mac is not on the relay: the app retries with
+    `min(8, 2^n)`-second waits, in the foreground only. Only a 4000 close on the current socket
+    means "paired elsewhere" ([What the app does with the link](#what-the-app-does-with-the-link)).
+  - **After a send,** only a checked 201 is believed. Every other answer, checked or not, is an
+    unknown outcome: the app reads the thread before it offers "send again" (F2954).
+  - **The Mac side:** the listener listens on no port; it dials out to the relay (O7 A: the
+    tailnet mode goes). The address pin, the binds, the `Origin` and `Content-Type` checks, the
+    h11 subclass, the `lsof` checks, plain HTTP and the app's ATS exception for `ts.net` go with
+    it.
+  - The threat model is rewritten for the relay. New: an [open point for a later
+    version](#open-points-for-a-later-version), binding the request's signature into the response
+    string.
+  - The thread example shows `answers` and `settles` on every row, with a settle row.
 - **v0.6** (2026-11-27): what building the Mac side settled (SHE-1138). **No route or field
   changes. Two changes the app sees:** the new error code `internal_error`, and the settle rule
   for CoS tells. Nothing changes in what the app sends.
@@ -116,15 +148,26 @@ screens:
 
 SHE-1138 builds the Mac side (`session_viewer_backend.phone`); the README's "HTTP API" lists its routes.
 
-All examples are made up: project names, run numbers, ids, texts, times and the host name
-`example-mac.tailnet.ts.net`. No real address, key or path appears in this file, and none may be
-added.
+**v0.7's relay transport** is built by SHE-1277 on the Mac, SHE-1275 for the relay, and SHE-1267
+in the app (SHE-1268 is their parent). Until SHE-1277 lands, the listener in this repository still
+serves v0.6 over the tailnet, and the README describes that.
+
+All examples are made up: project names, run numbers, ids, texts, times and the relay's host name
+`relay.example.net`. No real address, key or path appears in this file, and none may be added.
 
 **Words.**
 - **Project:** a hive project, the name that `hive projects`, the owner rooms and
   `hive cos send <project>` use, for example `deck`.
-- **The app listener:** the HTTP process that this contract adds on the work Mac (see Access).
+- **The app listener:** the process on the work Mac that answers the app (see Access). Since
+  v0.7 it listens on no port: it dials out to the relay.
+- **The relay:** the public WebSocket server that carries frames between the app and the
+  listener (AT D75). It is a copy of Marchu's relay, deployed from agent_orchestration's
+  `phone-relay/` folder. It keeps everything in memory, holds no key, and reads no body.
 - **The app key:** the app's credential (see The app key).
+- **Session id, phone token:** derived from the app key ([Pairing](#pairing)). The session id
+  names the pair on the relay; the phone token lets the app join it.
+- **The Mac secret:** the credential the listener shows the relay to open a session. Only the
+  listener and the relay use it; the app never sees it.
 - **Item:** one entry in the owner's list.
 - **CoS tell:** a message from a project's CoS to the owner that answers nothing, stored with
   `hive cos tell <project>` in the same phone conversation (SHE-1127 D2). It is how a CoS brings
@@ -138,8 +181,8 @@ for them.
 ## Contents
 
 1. [Map: SHE-1137's coverage items to sections](#map-she-1137s-coverage-items-to-sections)
-2. [Access](#access): the app listener, transport, the app key, signed and sealed messages,
-   where replies are read, which process runs the listener
+2. [Access](#access): the app listener, the relay, framing, the app key, pairing, signed and
+   sealed messages, where replies are read, which process runs the listener
 3. [Threat model](#threat-model)
 4. [Common rules for every endpoint](#common-rules-for-every-endpoint)
 5. [GET /phone/v1/overview](#get-phonev1overview): the overview and the owner's list
@@ -150,8 +193,9 @@ for them.
 10. [SHE-1137 Q1: where "what needs the owner" comes from (answered by D1)](#she-1137-q1-where-what-needs-the-owner-comes-from-answered-by-d1)
 11. ["Not now" (on the phone only)](#not-now-on-the-phone-only)
 12. [Choices: decided by SHE-1137 D2, and settled here](#choices-decided-by-she-1137-d2-and-settled-here)
-13. [Notes for SHE-1138 (Mac side)](#notes-for-she-1138-mac-side)
-14. [Notes for SHE-1139 (the app)](#notes-for-she-1139-the-app)
+13. [Open points for a later version](#open-points-for-a-later-version)
+14. [Notes for the Mac side (SHE-1138, SHE-1277)](#notes-for-the-mac-side-she-1138-she-1277)
+15. [Notes for the app (SHE-1139, SHE-1267)](#notes-for-the-app-she-1139-she-1267)
 
 ## Map: SHE-1137's coverage items to sections
 
@@ -159,15 +203,15 @@ for them.
 |---|---|
 | Overview: the projects, each with its manager's latest report line and what is running | [GET /phone/v1/overview](#get-phonev1overview), `projects[]`; [sources](#where-each-part-of-the-overview-comes-from) |
 | Overview: what waits on the owner, listed first | `needs[]` in the same response |
-| Overview: a project with nothing for the owner takes one line (AT D53) | `projects[].needs == 0`; [Notes for SHE-1139](#notes-for-she-1139-the-app) |
+| Overview: a project with nothing for the owner takes one line (AT D53) | `projects[].needs == 0`; [Notes for the app](#notes-for-the-app-she-1139-she-1267) |
 | The owner's list: what needs the owner; news kept apart (SHE-1127 D1, as amended by D2) | `needs[]` and its `kind`; [Q1](#she-1137-q1-where-what-needs-the-owner-comes-from-answered-by-d1); [CoS tells](#cos-tells-on-the-owners-list); [open point 2](#sessions-waiting-on-a-permission-prompt-open-point-2-settled) |
 | "Not now" only on the phone, 3 hours by default (AT D50, D52), no write endpoint | ["Not now"](#not-now-on-the-phone-only) |
 | Conversation: send to a project's CoS with `hive cos send`, never typed into a pane (AT D36) | [POST /phone/v1/send](#post-phonev1send) |
 | Conversation: read the thread as `hive cos thread` gives it (replies and CoS tells) | [POST /phone/v1/thread](#post-phonev1thread) |
 | Conversation: which projects can be messaged | `projects[].messageable`; [sources](#where-each-part-of-the-overview-comes-from) |
-| Access: the listener binds the tailnet address, and accepts only the app's IP, its credential and no `Origin` (AT D36, D39) | [The app listener](#the-app-listener) |
-| Access: how reads are reached (plain HTTP, ATS exception for `ts.net`, HTTPS left to the owner) | [Transport](#transport) |
-| Access: the credential, one or two (AT D37 vs D39) | [The app key](#the-app-key); [choice P1](#choices-decided-by-she-1137-d2-and-settled-here) |
+| Access: the listener binds the tailnet address, and accepts only the app's IP, its credential and no `Origin` (AT D36, D39) | Replaced in v0.7 by the relay (AT D75): [The app listener](#the-app-listener); [The relay](#the-relay) |
+| Access: how reads are reached (plain HTTP, ATS exception for `ts.net`, HTTPS left to the owner) | Replaced in v0.7 by the relay's `wss`: [Framing](#framing) |
+| Access: the credential, one or two (AT D37 vs D39) | [The app key](#the-app-key); [Pairing](#pairing); [choice P1](#choices-decided-by-she-1137-d2-and-settled-here) |
 | Access: where replies are read | [Where replies are read](#where-replies-are-read) |
 | Access: replay | [Signed and sealed messages](#signed-and-sealed-messages) |
 | Every endpoint: method, path, request and response JSON, errors, limits | [Common rules](#common-rules-for-every-endpoint), then one section per endpoint |
@@ -184,47 +228,25 @@ for them.
 handles reads as well as sends. AT D36 and D39 call it the "send-only listener". Here it becomes
 the **app listener**: it serves only the app, and it is still the only way to send.
 
-- **Where it listens:** on the work Mac's own two tailnet addresses, IPv4 and IPv6, on one port
-  (default 41732, `VIEWER_PHONE_PORT`).
-  - It binds both, because MagicDNS gives the Mac's name both an IPv4 and an IPv6 address, and
-    iOS may try IPv6 first. A family left unbound could be bound by a worker, which would then
-    receive the phone's requests while the listener runs (security review S1).
-  - It never binds loopback or the wildcard address. It is never reached through
-    `tailscale serve`, which arrives from the Mac itself, where every local process is too (F2072).
-  - With a direct bind, the kernel's TCP peer address is the client's real tailnet address.
-- **What it accepts:** a request is served only when all of these hold, checked in this order:
-  1. The TCP peer address is one of the phone's two tailnet addresses. They are pinned in the
-     Mac's configuration (`VIEWER_PHONE_PEER` and `VIEWER_PHONE_PEER6` in the viewer's gitignored
-     `.env`). Otherwise the connection is closed as soon as it is accepted, before any byte is
-     read ([Which process runs the listener](#which-process-runs-the-listener), security review
-     N2). The app layer still answers 403 `peer_refused` to an unpinned peer, as a second check
-     should one ever reach it.
-     - WireGuard drops packets whose source does not match the sending device's key. So no
-       process on the Mac, and no other tailnet device, can send from the phone's address.
-  2. The request has no `Origin` header. Otherwise 403 `origin_refused`.
-     - Browsers add `Origin` to every request that is not GET or HEAD, and to every
-       cross-origin fetch. This shuts out any web page, including Safari on the phone itself,
-       which shares the phone's tailnet address.
-  3. The request is signed with the app key ([Signed and sealed messages](#signed-and-sealed-messages)).
-     Otherwise 401.
+- **Where it is (v0.7, AT D75):** on the work Mac, with no listening port. It dials out to the
+  relay, opens the pair's session there, and answers the request frames the relay forwards
+  ([The relay](#the-relay)). v0.6's tailnet bind, its address pin and its `Origin` check are gone
+  (SHE-1268 D1, O7 A): there is no port for anyone to reach or take.
+- **What it accepts:** a request frame is served only when it is signed with the app key
+  ([Signed and sealed messages](#signed-and-sealed-messages)). Otherwise 401.
 - **What it serves:** only the three routes below, under `/phone/v1/`. The viewer's routes
-  (transcripts, documents, annotations, `/api/deck/*`) are not served there. Every other path
-  answers 404 once checks 1 to 3 have passed, and 403 or 401 before that.
-- **Proxy headers:** it takes no proxy header (uvicorn's `proxy_headers` off), so
-  `X-Forwarded-For` and similar headers are never taken as the peer address.
-- **A Tailscale ACL** that lets only the phone reach this port would add a second wall. It is the
-  owner's choice, made in the tailnet's admin settings, and the contract does not need it.
+  (transcripts, documents, annotations, `/api/deck/*`) are not served there. Every other target
+  answers 404 once the signature has passed, and 401 before that.
 
 Why P1 rather than sends on the listener and reads on the viewer:
 
 - The new reads gather every project's owner room, every lcs item for the owner, and the phone
   conversation. A worker today reads only its own project's owner room.
-- On the viewer, these reads would sit behind `tailscale serve`, so they would arrive from the
-  Mac itself, with no address to pin. The viewer has no credential (AT D61 shelved SHE-1100's
-  token), so any local process could read them.
-- On the listener, the phone's address pin holds for reads as well as sends, whatever becomes of
-  the viewer.
-- The app needs one host, one port and one credential.
+- On the viewer, any local process could read them: it has no credential (AT D61 shelved
+  SHE-1100's token).
+- On the listener, only a holder of the app key gets an answer it can open, for reads as well as
+  sends, whatever becomes of the viewer.
+- The app needs one way in and one credential.
 
 What P1 does **not** change: phone text reaches the CoS's transcript through `hive cos inbox`,
 and the viewer serves that transcript to any local process (F2093). AT D37 item 3 had SHE-1100
@@ -233,30 +255,118 @@ risk the owner accepts.
 
 **The fallback, not taken (D2 accepted P1):** the same endpoints would have moved under the
 viewer's `/api/phone/v1/`, reached through `tailscale serve`. The app would then have carried two
-credentials: the viewer's token for reads
-(AT D37) and the app key for sends. The message format does not change. **The cost:** these routes
-gather every project's report line, every lcs item for the owner and every thread, and behind
-the viewer their only guard would have been SHE-1100's token, which a worker could then steal
-(SHE-1100's blocker B1). So under the fallback they would have shipped only once B1 was closed
-(security review S6). SHE-1100 is now shelved (AT D61), so the viewer has no guard at all.
+credentials: the viewer's token for reads (AT D37) and the app key for sends. **The cost:** these
+routes gather every project's report line, every lcs item for the owner and every thread, and
+behind the viewer their only guard would have been SHE-1100's token, which a worker could then
+steal (SHE-1100's blocker B1). SHE-1100 is now shelved (AT D61), so the viewer has no guard at all.
 
-### Transport
+### The relay
 
-- **Plain HTTP over the tailnet.** The app calls `http://example-mac.tailnet.ts.net:41732/phone/v1/…`.
-  - Tailscale's WireGuard tunnel encrypts and authenticates the traffic between the two devices.
-  - There is no certificate, so the Mac's name is never published in certificate logs (AT D34).
-- **iOS App Transport Security** refuses plain HTTP by default. The app's `Info.plist` allows
-  insecure loads for `ts.net` and its subdomains only (`NSExceptionDomains` → `ts.net` with
-  `NSIncludesSubdomains` and `NSExceptionAllowsInsecureHTTPLoads`), and nothing else. SHE-1139
-  adds it.
-- **On the Mac itself, WireGuard does not help:** a worker that holds the listener's port receives
-  the plain HTTP the tunnel delivers. So the contract gives messages their own protection, against
-  that worker ([Signed and sealed messages](#signed-and-sealed-messages)):
-  - every body is sealed, which keeps it confidential;
-  - every request and response is signed, which proves where it comes from.
-- **HTTPS** on the Mac's tailnet name would publish that name in certificate logs, which reverses
-  AT D34's premise. Only the owner can choose that. This contract does not need it: sealing and
-  signing give what HTTPS would add against a process on the Mac that holds the port.
+The app and the listener never connect to each other. Each opens a WebSocket to the relay, and
+the relay forwards every text frame from one side to the other, unchanged. Line numbers below are
+from Marchu's relay (`relay/src/` at cc1273c, as SHE-1268's design read it), which the deployed
+copy keeps unchanged apart from its variables' names.
+
+- **The relay URL:** `wss://` and a host name, with an optional `:port`, and nothing after it,
+  e.g. `wss://relay.example.net`. It comes from the pairing QR code ([Pairing](#pairing)). The
+  app accepts only `wss://`: the relay has a public name with a real certificate, so no ATS
+  exception is needed.
+- **The Mac** connects to `<relay URL>/v1/mac` with `Authorization: Bearer <the Mac secret>`. Its
+  first frame is `{"type":"open","session":"<session id>","phone_token":"<phone token>"}`, and
+  the relay answers `{"type":"opened","session":"<session id>"}` (`conn.rs:144-157`). A Mac that
+  reopens a session the relay does not know creates it, with the token it presents
+  (`sessions.rs:120-130`).
+- **The app** connects to `<relay URL>/v1/phone?session=<session id>`, with `session` given once
+  and nothing else in the query, and with `Authorization: Bearer <phone token>`
+  (`conn.rs:69-104`).
+  - The relay answers **HTTP 401** to the upgrade when no Mac holds that session, when the token
+    does not match, or when the query or header is malformed. It gives the same 401 for each, on
+    purpose (`conn.rs:76-96`).
+  - The relay keeps sessions in memory only, and a session ends when its Mac leaves
+    (`sessions.rs:193-208`). So while the Mac is away (asleep, its listener restarting, the
+    relay restarted), the app gets 401. Once the Mac reopens the same session id with the same
+    token, the app's next try gets in: nothing has to be scanned again (F2939).
+- **Relay notices,** sent by the relay itself: `{"type":"relay","mac":"connected"}` when both
+  sides are there, and `{"type":"relay","mac":"closed"}` when the Mac leaves (`sessions.rs:138-154`,
+  `:200-212`). They are hints, not answers from the Mac: anyone running the relay can fake them.
+  Neither side ever sends a frame whose `type` is `relay`: the relay drops every JSON object
+  that has one (`pump.rs:61`, `:117-135`).
+- **Close codes the app can receive:**
+  - 1000 `session ended`: the Mac left, or the session ended as the app joined
+    (`sessions.rs:201`, `conn.rs:166`);
+  - 4000 `replaced`: another phone joined this session, or the Mac reopened it with another
+    token (`sessions.rs:131-135`, `:156`). The relay also sends 4000 to the app's own older
+    socket when the app reconnects while it is still open (`sessions.rs:156`);
+  - 4001 `too slow`: 64 frames waited for the app's socket (`sessions.rs:18`, `:168-180`).
+- **Keep-alive:** the relay pings each side every 20 seconds and closes a side from which it
+  read nothing, a pong included, for 30 seconds. It gives each frame 10 seconds to be written
+  (`pump.rs:18-22`).
+- **Frame size:** at most 1 MiB (1,048,576 bytes) per frame and per message, both ways. A side
+  that sends a larger one is closed (`conn.rs:25`, `:133-135`). The response envelope cap keeps
+  every response frame under it ([Common rules](#common-rules-for-every-endpoint), "Size").
+- **What the relay sees:** the frames' fields outside the seal (method, target, time, nonce,
+  status, signature), the sealed sizes, and the timing. Never a plaintext (SHE-1268 D1, O8 A).
+
+#### What the app does with the link
+
+- **Only in the foreground.** The app connects, and retries, only while it is in the
+  foreground, never in the background. It connects again when it returns to the foreground.
+- **A 401 to the upgrade** means "the Mac is not on the relay", never "pair again". The app
+  retries with growing waits: the k-th retry in a row waits `min(8, 2^k)` seconds, k counting
+  from 0 (1, 2, 4, 8, 8, … seconds). k goes back to 0 once the relay accepts a connection.
+  While it keeps getting 401, it shows: "The Mac is not reachable through the relay. If you
+  paired again, scan the new code."
+- **A socket that ends** with 1000, with 4001, or without a close frame (the network, or the
+  relay's 30-second read deadline), and a connection that fails before the upgrade: the app
+  reconnects with the same waits. After a 1000 the next tries get 401 until the Mac is back.
+- **A 4000 on the current socket** (the one the app opened last) means "paired elsewhere":
+  another phone took the session. The app stops retrying and asks the owner to scan the code
+  again. **A 4000 on a socket the app has already left** comes from its own reconnect, and is
+  ignored.
+- **Requests in flight** count as unanswered when their socket closes, when the relay sends
+  `{"type":"relay","mac":"closed"}`, or when the app's own timeout passes. What follows for a
+  send is in [POST /phone/v1/send](#post-phonev1send), "After a send".
+
+### Framing
+
+All frames are WebSocket text frames, each holding one JSON object in UTF-8.
+
+| Direction | Frame |
+|---|---|
+| app → Mac | `{"type":"request","method":"GET"\|"POST","target":"/phone/v1/…","time":"<time>","nonce":"<nonce>","signature":"<signature>","body":"<the envelope, or \"\" for the GET>"}` |
+| Mac → app | `{"type":"response","nonce":"<the request's nonce>","status":<integer>,"signature":"<signature>"\|null,"body":"<the envelope, or a plain error>"}` |
+
+- **The fields:**
+  - `method`, `target`: the request's method and its target, e.g. `POST` and `/phone/v1/send`.
+  - `time`, `nonce`, `signature`: strings, defined in
+    [Signed and sealed messages](#signed-and-sealed-messages). They hold exactly what v0.6's
+    headers `X-Phone-Time`, `X-Phone-Nonce` and `X-Phone-Signature` held.
+  - `body`: the sealed envelope as a JSON string, or `""` for the GET.
+  - `status`: the response's status, an integer, e.g. `201`.
+- **The bytes that are hashed and signed** are the UTF-8 bytes of the decoded `body` string.
+  - The envelope is ASCII. JSON escapes only its four `"`, and decoding gives the exact bytes
+    back.
+  - `time` is a string, so it is byte for byte the time line of the request string.
+  - The frames' field order and spacing are not signed. Each side writes compact JSON in the
+    order above, and parses what it receives as JSON.
+- **Request ids:** the nonce is the request's id, and no other id is added.
+  - The nonce is already unique per request, retries included.
+  - It is already bound into the response's associated data and signature.
+  - The app ignores a response whose nonce it has no request in flight for, and takes at most one
+    response per nonce.
+  - Responses may arrive in any order, so the overview and a thread poll can be in flight at once.
+- **Frames the Mac cannot answer:** a frame that is not JSON, not an object with
+  `"type":"request"`, or whose `nonce` is not well formed (22 characters, the base64url spelling
+  of 16 bytes) is dropped, with a log line at most once a minute. There is no nonce to answer it
+  with. Any other field missing or malformed gets the signed and sealed 401
+  `signature_missing`.
+- **503 `not_configured`** (no app key on the Mac) is neither signed nor sealed:
+  `"signature":null`, and its `body` is the error plaintext of
+  [Common rules](#common-rules-for-every-endpoint), unsealed. The app treats it as an answer it
+  cannot check.
+- **No answer:** see [What the app does with the link](#what-the-app-does-with-the-link).
+- **The path stays `/phone/v1/`.** The signed and sealed message is unchanged; only its carrier
+  changes ([Common rules](#common-rules-for-every-endpoint), "Versioning").
 
 ### The app key
 
@@ -265,40 +375,81 @@ the viewer their only guard would have been SHE-1100's token, which a worker cou
   which has no credential (AT D61).
 - **What it is:** 32 random bytes, written as base64url without padding (43 characters). Example
   of the shape only, obviously fake: `EXAMPLE-KEY-NOT-REAL-xxxxxxxxxxxxxxxxxxxxx`.
-- **Two working keys come from it**, derived on both sides with HKDF-SHA256 (RFC 5869):
-  - the input is the app key's 32 bytes, with an empty salt, and the output is 32 bytes;
-  - the **signing key** has `info` = `phone-api v1 sign`;
-  - the **sealing key** has `info` = `phone-api v1 seal`.
+- **Four values come from it**, derived on both sides with HKDF-SHA256 (RFC 5869), with the app
+  key's 32 bytes as input and an empty salt:
+
+  | Value | `info` | Output | Written as |
+  |---|---|---|---|
+  | **Signing key** | `phone-api v1 sign` | 32 bytes | (never sent) |
+  | **Sealing key** | `phone-api v1 seal` | 32 bytes | (never sent) |
+  | **Phone token** | `phone-api v1 relay token` | 32 bytes | base64url without padding: 43 characters |
+  | **Session id** | `phone-api v1 relay session` | 16 bytes | Crockford base32: 26 characters (see [Pairing](#pairing)) |
 
   The app key itself is used for nothing else. On the Mac, HKDF comes from the `cryptography`
   package; on iOS, from CryptoKit's `HKDF<SHA256>`.
-- **Created on the Mac** by a command that SHE-1138 adds (for example `just phone-key`). The owner
-  runs it **in a plain terminal, never through an agent**: not through Claude Code's `!`, and not
-  in a pane an agent reads. A key printed into a transcript is readable by workers through the
-  viewer (F2093, security review S5; AT D61 leaves the viewer open).
+- **Created on the Mac** by `just phone-key`. The owner runs it **in a plain terminal, never
+  through an agent**: not through Claude Code's `!`, and not in a pane an agent reads. A key
+  printed into a transcript is readable by workers through the viewer (F2093, security review S5;
+  AT D61 leaves the viewer open).
   - The command refuses to run when its output is not a terminal, or when it runs inside Claude
     Code (`CLAUDECODE` set) or inside a hive run (`HIVE_RUN_ID` set, the variable hive identifies
     a run by).
-  - It shows the key once, as text and, where the Mac can draw one, as a QR code in the terminal.
+  - It shows the key once, as text and as the pairing QR code ([Pairing](#pairing)) in the
+    terminal.
   - It stores the key in the owner's login keychain, as a generic password: service
     `sessions-viewer.phone-app`. The listener reads it from there when it starts.
   - It never writes the key to a file, a log, lcs or a room.
   - After the owner confirms they copied the key, it clears the screen and the terminal's
     scrollback. Inside tmux (`TMUX` set) it also runs `tmux clear-history` on its own pane. The key
-    then stays out of anything that reads the pane later, such as the relay's capture of the last
-    lines of a Claude pane (security review N4).
+    then stays out of anything that reads the pane later, such as the Signal relay's capture of
+    the last lines of a Claude pane (security review N4).
   - The guards cover Claude Code and hive runs. Under another harness the owner uses (Codex, omp,
     agy), only the terminal check applies, and whether those give a command a pseudo-terminal is
     not checked. So the rule stays: a plain terminal, never through an agent.
 - **Why the keychain and not a hash:** checking a signature and opening a seal need the key
   itself. SHE-1138 allows "a hash or the keychain", and this contract takes the keychain.
-- **On the phone:** the owner enters the key in the app's settings, by pasting it or scanning the
-  QR code. The app keeps it in the iOS keychain (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`),
+- **On the phone:** the owner scans the pairing QR code with the app's own scanner. The app keeps
+  the key and the relay URL in the iOS keychain (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`),
   never in `UserDefaults`, a file, a log or a screenshot.
 - **Rotating or revoking it:** run the command again. It replaces the keychain item, and the
   listener must be restarted to pick up the new key (that restart needs the owner's ask, AT D38).
-  The old key fails at once with 401 `signature_invalid`. If the phone is lost: make a new key,
-  and remove the phone from the tailnet.
+  The new key gives a new session id and phone token, so the old key reaches nothing: a phone
+  holding it gets the relay's 401 on every try. If the phone is lost: make a new key.
+
+### Pairing
+
+**Decided (SHE-1268 D1, O2 B; F2954, with the app team agreeing):** the session id and the phone
+token are derived from the app key, so one secret on each side pairs the app with the Mac, and
+the key and the token can never disagree. Nothing beyond the key and the relay URL is stored, and
+a new key pairs again in one step.
+
+- **The QR code** holds exactly two fields, the relay URL and the app key, as compact JSON:
+
+  ```json
+  {"relay":"wss://relay.example.net","key":"EXAMPLE-KEY-NOT-REAL-xxxxxxxxxxxxxxxxxxxxx"}
+  ```
+
+  - `just phone-key` draws it in a plain terminal, under every rule the key already has
+    ([The app key](#the-app-key)). The relay URL is the listener's `VIEWER_PHONE_RELAY`.
+  - The app accepts a code only when it is a JSON object with exactly these two string fields,
+    `relay` a relay URL as defined in [The relay](#the-relay) and `key` 43 base64url characters
+    that decode to 32 bytes. Otherwise it says that this is not a pairing code, and keeps what it
+    had.
+  - **No URL scheme:** the app reads the code with its own scanner. A link such as Marchu's
+    `marchu://join` could be pushed by any web page, and point the app at another relay.
+- **The phone token** is the HKDF output for `phone-api v1 relay token`, 32 bytes, written as
+  base64url without padding: 43 characters, the shape the relay accepts (`conn.rs:198-204`).
+- **The session id** is the HKDF output for `phone-api v1 relay session`, 16 bytes, written in
+  Crockford's base32 as a canonical ULID, the shape the relay accepts (`conn.rs:190-196`):
+  - read the 16 bytes as one unsigned 128-bit integer, big-endian;
+  - write it in base 32 with exactly 26 digits, most significant first, left-padded with `0`;
+  - the digits are `0123456789ABCDEFGHJKMNPQRSTVWXYZ`, upper case (no `I`, `L`, `O` or `U`).
+
+  26 digits hold 130 bits, so the first digit holds only the top 3 bits and is always `0` to
+  `7`. The test vector below has the values for its key.
+- **The session id is not a secret:** it travels in the app's URL query, and the relay logs it.
+  The phone token is: it is sent only in the `Authorization` header, over TLS, and the relay
+  keeps only its SHA-256 (`conn.rs:182-188`).
 
 ### Signed and sealed messages
 
@@ -308,40 +459,36 @@ a replayed request.** The app key never crosses the network.
 
 Why both:
 
-- Workers can bind any address and port, and their servers are reachable at the Mac's tailnet
-  address (F2106). A worker that holds the listener's port receives the phone's requests. It can
-  take that port when the listener is down: at a restart, the worker binds in a loop and wins the
-  race (security review T4, shown from the worker sandbox).
-- **Sealing** keeps what it receives meaningless: no message text, no project name, no item. The
-  project name is inside the sealed body, never in the path.
+- Everything the app and the Mac exchange passes through the relay, run on a server outside the
+  owner's Macs, and through the proxy in front of it. Whoever runs either sees every frame.
+- **Sealing** keeps what they see meaningless: no message text, no project name, no item. The
+  project name is inside the sealed body, never in the target.
 - **Signing** means a captured request holds no reusable secret. A replay is refused anyway: by
-  the address pin, the nonce cache and the time window.
-- **Signed and sealed responses** stop the squatter from showing the owner made-up items or a
+  the nonce cache and the time window.
+- **Signed and sealed responses** stop the relay from showing the owner made-up items or a
   made-up CoS reply. A forged "approve this at the Mac" reply would otherwise be an easy trick.
 
-**Request headers** (all required on every request):
+**Request fields** (all required in every request frame):
 
-| Header | Value |
+| Field | Value |
 |---|---|
-| `X-Phone-Time` | Unix time in whole seconds, from the phone's clock, e.g. `1795713600` |
-| `X-Phone-Nonce` | 16 random bytes, base64url without padding (22 characters), new for every request, retries included |
-| `X-Phone-Signature` | base64url without padding of HMAC-SHA256(signing key, request string) |
+| `time` | Unix time in whole seconds, from the phone's clock, as a string of decimal digits, e.g. `"1795713600"` |
+| `nonce` | 16 random bytes, base64url without padding (22 characters), new for every request, retries included |
+| `signature` | base64url without padding of HMAC-SHA256(signing key, request string) |
 
 **The request string** is these five lines, joined by `\n` (no trailing newline):
 
 ```text
-<METHOD>
-<the request target: the path and, when there is one, ? and the query, byte for byte as on the request line, e.g. /phone/v1/thread>
-<X-Phone-Time>
-<X-Phone-Nonce>
-<lowercase hex SHA-256 of the body bytes as sent (the sealed envelope); of the empty string for a GET>
+<method>
+<target>
+<time>
+<nonce>
+<lowercase hex SHA-256 of the body bytes as sent (the sealed envelope); of the empty string for the GET>
 ```
 
-**The request target** is the exact percent-encoded string on the HTTP request line. The app signs
-the string it sends (with URLSession: build the URL from that string, and do not let it re-encode
-it). The Mac signs the raw ASGI `raw_path`, plus `?` and `query_string` when the query is not
-empty, never Starlette's decoded `request.url.path`. The three paths in this contract have no
-query and use only ASCII letters and `/`.
+**The target** is the frame's `target` string, byte for byte: the app signs the string it sends,
+and the Mac the string it receives. The three targets in this contract have no query and use
+only ASCII letters and `/`.
 
 **The sealed envelope.** Every request body (the two POSTs) and every sealed response body is this
 JSON object, and nothing else:
@@ -362,20 +509,19 @@ JSON object, and nothing else:
 - The plaintext is the UTF-8 JSON that each endpoint section shows. Before sealing, it is padded
   with trailing spaces (still valid JSON), rounding up to a multiple of 256 **bytes**: it gets
   `(-len) % 256` spaces, where `len` is its length in UTF-8 bytes. A plaintext of exactly 256 bytes
-  gets none. The sealed size then tells a squatter only roughly how long a text is.
+  gets none. The sealed size then tells the relay only roughly how long a text is.
 - **Associated data** ties each body to its own exchange, so a sealed body cannot be moved to
   another request or response. It is the exact string below, joined by `\n`:
-  - for a request: `request`, then the method, the request target, `X-Phone-Time` and
-    `X-Phone-Nonce`, each on its own line;
-  - for a response: `response`, then the HTTP status code and the request's `X-Phone-Nonce`,
-    each on its own line.
+  - for a request: `request`, then the method, the target, the time and the nonce, each on its
+    own line;
+  - for a response: `response`, then the status and the request's nonce, each on its own line.
 - A request body whose seal does not open, or whose plaintext is not the endpoint's JSON, is 400
   `seal_invalid`. The signature has already passed by then, so this means a bug, not an attacker.
 
-**The listener checks**, after the peer address and `Origin`:
+**The listener checks**, for each request frame with a well-formed nonce:
 
-- that all three headers are there and well formed, else 401 `signature_missing`;
-- that `X-Phone-Time` is within 60 seconds of its own clock, else 401 `time_skew`. The body then
+- that the other fields are there and well formed, else 401 `signature_missing`;
+- that `time` is within 60 seconds of its own clock, else 401 `time_skew`. The body then
   carries `server_time` (RFC 3339 UTC, e.g. `2026-11-26T17:20:05Z`), so the app can say that the
   phone's clock is off;
 - the signature, compared in constant time, else 401 `signature_invalid`;
@@ -386,33 +532,36 @@ JSON object, and nothing else:
   window holds;
 - for a POST, that its seal opens, else 400 `seal_invalid`.
 
-**Which responses are signed and sealed:** every response to a request that came from one of the
-phone's pinned addresses **and** carried a well-formed `X-Phone-Nonce`, errors included. The body
-is sealed as above, and `X-Phone-Signature` is base64url without padding of HMAC-SHA256(signing
-key, response string). The response string is:
+**Which responses are signed and sealed:** every response, errors included, except 503
+`not_configured` ([Framing](#framing)). A request frame without a well-formed nonce gets no
+response at all. The body is sealed as above, and `signature` is base64url without padding of
+HMAC-SHA256(signing key, response string). The response string is:
 
 ```text
 response
-<HTTP status code, e.g. 200>
-<the request's X-Phone-Nonce>
+<the status, e.g. 200>
+<the request's nonce>
 <lowercase hex SHA-256 of the response body bytes as sent (the sealed envelope)>
 ```
 
-All other responses are neither signed nor sealed, and their body is a fixed error with no
-content. These are a 403 (a wrong peer, or `Origin`) and a 401 `signature_missing` whose nonce is
-missing or malformed. A 403 is never signed: otherwise any tailnet device or local worker could
-collect valid signatures over nonces it chose.
-
 **Test vector** (made-up key). It was first computed with Python's standard library, with its HKDF
 code checked against RFC 5869's test case 3. `backend/tests/test_phone_vector.py` recomputes every
-row of this table and of the sealed-envelope table below with `cryptography`, and checks that
-package's ChaCha20-Poly1305 against RFC 8439's AEAD test vector (section 2.8.2).
+row of this table and of the sealed-envelope table below with `cryptography`, checks that
+package's ChaCha20-Poly1305 against RFC 8439's AEAD test vector (section 2.8.2), and checks the
+framing vector below against both.
+
+The vectors were first written for v0.6's headers and carry over unchanged: the rows named
+`X-Phone-Time`, `X-Phone-Nonce` and `X-Phone-Signature` are a frame's `time`, `nonce` and
+`signature`. The request's method and target are the frame's `method` and `target`.
 
 | Input or output | Value |
 |---|---|
 | App key (base64url) | `AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8` (the bytes 0 to 31) |
 | Signing key (hex) | `5bd74fe236c5e37d1c08b7e0102484a5f2e89859455b2eb50202cf8c6c370a5d` |
 | Sealing key (hex) | `35e4100b9b1284b46daf0eb1247dbda988e5aa72401be5e9fa58b9cab054f510` |
+| Phone token (base64url) | `8eXqeedLW_0G5U5koV4-ZYdEtOw8KqIToPM533qTEeg` |
+| Session id (hex, before base32) | `044fedb141bcf984f11044ae7479903c` |
+| Session id (Crockford base32) | `049ZPV2GDWZ62F2424NST7K41W` |
 | Request | `GET /phone/v1/overview`, `X-Phone-Time: 1795713600`, `X-Phone-Nonce: oKGio6SlpqeoqaqrrK2urw` (the bytes 0xa0 to 0xaf), no body |
 | `X-Phone-Signature` | `VvoAq8gEgJxmLVd7cBEQrSpIaurHjXtisaLB6Dy0teo` |
 
@@ -453,43 +602,63 @@ and so the same signing and sealing keys.
 | Response: body SHA-256 (hex) | `b917757e4205ba08bd9a616b6d6dad52391e19d0b6f8aaad411eed02d5c00dae` |
 | Response: `X-Phone-Signature` | `jQvo3QlajtlT2mNGy71PMNBWEntCc8hW1qgJY9TFwO0` |
 
-**What the app does with an answer it cannot check** (no signature, a wrong signature, or a seal
-that does not open):
+**Framing vector:** the sealed-envelope vector above, as v0.7 frames ([Framing](#framing)): compact
+JSON, in the field order of the framing table. Neither the order nor the spacing is signed; only
+the decoded `body` is. Decoding the two `body` strings gives the bodies of the table above, byte
+for byte (their SHA-256 is that table's `08fce8de…` and `b917757e…`), so its signatures check
+unchanged.
 
-- It never shows its content, and takes nothing from it: no header (no `Retry-After`, no
-  `Content-Type`), and no status beyond "unchecked".
-- It shows: "The Mac's answer could not be checked. Another program may hold the Mac's port. Do
-  not send again until the Mac is checked." The owner checks with `just health` on the Mac.
-  When `just health` passes, no other program holds the port: answers that cannot be checked
-  (an unsigned 503, or none) then mean that something at the phone's own address is holding the
-  listener's connections, the [known limit](#signed-and-sealed-messages) on denial of service
-  (F2457).
-- After an unchecked answer to a send, it acts as after a timeout. It reads the thread before it
-  offers "send again", and it never resends by itself.
-- It computes a retry delay only from a checked body (`retry_after` in a 429's sealed error),
-  never from a header.
+The request frame:
+
+```json
+{"type":"request","method":"POST","target":"/phone/v1/send","time":"1795713660","nonce":"sLGys7S1tre4ubq7vL2-vw","signature":"FN7IBWB9Yrn7dzAtI-d7TxKyiSh0JjsVbZTIcqR4VTs","body":"{\"sealed\":\"wMHCw8TFxsfIycrL9_iCgMhLvjkR3bZarcShPEJNZNo5Z5VqmniLFRZ4a0ohIBdX4Yd_VMdQ_g7z33I_rbeO4su04xIUM7jB8ubfI1ceFMSoR9vTMcaE-rVsAtq4g-aXNob19tKYItgD3zavV5WQQ3kbi444wgf1Ldhub81InKnU5axPvIKLaAqgVoqGPU51m0kRQg01liJrpwAevAhfylnvAht_aRhuM7RxWU8-DbXJthVuxte-WouBemc8hn8H2sRtS9aLswgzGJ2c1jvQg0ObuD0zwIorVZo7M9Liqm7OgvtrJ0xox8pw3YDFEU7s_tPtIUb07PCMdcASYcreOIs4zEubaoRn_z611jt4ZkBSs19xkkfIdmj0KAI1eKT1jsBaq0sXYfVJvrrKOKWGneE4cFndbpRuctNMVcXFfXFJ31L4jeRG4q_kUsJ0EjzoEfWozRHB5qtO8oe4-PbsHEtQl6U0F47VHNp_CwfTHQpHaLwFEWRfOY5IsHLW1KiowxeqWT1Fn6czu4YLXKAN7DFIFH03IcQXEsaDSZHWJwoEajQ4x2hziEhTAHfZcQJ4QAgZwkmFBkkgz_B5nKVFR5bB8w9Z2tjttdaCECGiTIBFEE63vTt_9LL1Kx4KaLs7ZZcm4oX-tz4K7ygkyg9OGFEpejW2Qci0UAFLMZRnmnxcXAe5kjzsmcxLghq1vjKWzUqtD81ZiEbhp2ss\"}"}
+```
+
+The response frame:
+
+```json
+{"type":"response","nonce":"sLGys7S1tre4ubq7vL2-vw","status":201,"signature":"jQvo3QlajtlT2mNGy71PMNBWEntCc8hW1qgJY9TFwO0","body":"{\"sealed\":\"0NHS09TV1tfY2drbVUySvM6RwIc1T4Sd4jRrjxuAFjxxwcl2W1qPqAzStwEvgLRI27joVIR1La1ColTYIofVNHs9Vtiovj-RG-DGrhzprhi6JbKZKsY1CplK2MtFJfvKLBoRVrKrJABE-at1_k408zzdvk1kmxTRIhat5JiPdfK11D4AJ325UjzcPB8bUamQJn8VDzyD89g91WcTu4YFsynh0OG6r_01dmkooLJzRMrt88WfhO5KCB4LD6MPOAmZQP9hN7wPtgFPc_4Pn8-cC3pPyQtXZg_HpR_TcSTYkAOdwmJes6fxjsrZcuCm6Oe51V9Ir8YCabvlsmttfhZUrLX4fkuIJlZbZNtiWxDfBI6utlg7rNcJcYPV9v8\"}"}
+```
+
+| Input or output | Value |
+|---|---|
+| Request frame: bytes | `918` |
+| Request frame: SHA-256 (hex) | `daa8e8a0badbd129fc14c3a014abe56d0dd23438e57ea0fc1cfc2fa5edef45d0` |
+| Request frame: decoded `body` bytes | `733` |
+| Response frame: bytes | `529` |
+| Response frame: SHA-256 (hex) | `afe45433be0d77bbe5193c3b0d4d8dc8d66265e92212b1ad249af7acf28ef8ae` |
+| Response frame: decoded `body` bytes | `392` |
+
+**What the app does with an answer it cannot check** (`"signature":null`, a wrong signature, or a
+seal that does not open):
+
+- It never shows its content, and takes nothing from it: no status beyond "unchecked", and no
+  field of the body.
+- It shows: "The Mac's answer could not be checked. Something between the phone and the Mac may
+  have changed it. Do not send again until the Mac is checked." The owner checks with
+  `just health` on the Mac, which says whether the listener is serving.
+- After any answer to a send other than a checked 201, it follows
+  [After a send](#post-phonev1send): it reads the thread before it offers "send again", and it
+  never resends by itself.
+- It computes a retry delay only from a checked body (`retry_after` in a 429's sealed error).
 
 **Known limits:**
 
-- The nonce cache is lost when the listener restarts. A request captured just before a restart
-  could pass the nonce check for 60 seconds after it. It would still have to come from the phone's
-  address, so this is accepted.
-- A squatter on the port still learns that the app called the Mac: when, which of the three paths,
-  and the rough size of each body. It can refuse service. It cannot read, forge or replay. A
-  failed bind is shown to the owner ([Which process runs the listener](#which-process-runs-the-listener)),
-  so the squatter does not keep the port unnoticed.
-- **Denial of service from the phone's address (F2457).** Anything that sends from the phone's
-  pinned address, without the app key, can keep the app from being served. It opens up to 15
-  requests and stalls them, reopening each one the listener closes. The listener reads the
-  signature only once a request has fully arrived, and each request holds one of the 16 slots
-  until then.
-  - Nothing is read, forged or sent: the attacker never gets past the signature, and the app sees
-    an unsigned 503 or a timeout, an unchecked answer.
-  - On the owner's phone, it takes a malicious app. On the Mac, it takes the phone's address,
-    which WireGuard gives only to the phone.
-  - The fix that would close it is a request head signed apart from the body, checked before a
-    request takes a slot. It changes the v0.6 wire format for both sides, so it is the owner's
-    call and not taken in v0.6.
+- **The nonce cache is lost when the listener's process restarts.** A request captured up to 60
+  seconds before a restart passes the nonce check after it, while its `time` is still within the
+  window. The relay sees every frame, so it can replay one then: a replayed send stores the
+  message a second time, and the owner sees it twice in the thread. A reconnect of the link
+  keeps the cache; only a new process loses it.
+- **What the relay learns** (SHE-1268 D1, O8 A): when the app calls the Mac, which of the three
+  targets, the status of each answer, the rough size of each body, and the session id. It can
+  drop, delay or replay frames, and so deny service. It cannot read, forge, or get a replay
+  accepted while the listener keeps running. Sealing the frame's other fields too would change
+  the signed bytes and both vectors, so it is not done (O8).
+- **A signed answer does not prove which request it answers** beyond its nonce. The relay can
+  send a request of its own under a real nonce, and the signed 401 the Mac answers to it is then
+  a valid answer to that nonce ([Attacks and their outcome](#attacks-and-their-outcome)). This is
+  why, after a send, only a checked 201 is believed. The fix is an
+  [open point for a later version](#open-points-for-a-later-version).
 
 ### Where replies are read
 
@@ -498,99 +667,68 @@ send-only.
 
 - The thread holds the owner's own texts as well as the CoS's replies and tells.
 - On the viewer, any local process could read them: it has no credential (AT D61).
-- On the listener, only the phone's address with the app key reads them, and the bodies are
-  sealed.
+- On the listener, only a holder of the app key gets an answer it can open: the bodies are
+  sealed, and the relay forwards them unread.
 
 ### Which process runs the listener
 
 **Decided in this contract (as AT P13 proposed, which AT D36 and D39 took up):** a separate
-process, from this repository's backend package. It is not the viewer's backend process.
+process, from this repository's backend package. It is not the viewer's backend process. v0.7
+replaces its tailnet sockets with a link to the relay (SHE-1268 D1, O7 A); SHE-1277 builds it.
 
-- **App and sockets:** its own ASGI app, `session_viewer_backend.phone`: one dispatcher, so nothing
-  answers before the peer, `Origin` and signature checks, and no answer leaves unsealed by mistake.
-  - It makes its two listening sockets itself: IPv4 on `VIEWER_PHONE_BIND`, and IPv6 on
-    `VIEWER_PHONE_BIND6` with `IPV6_V6ONLY` set.
-  - It serves them with `uvicorn.Server(config).serve(sockets=[…])`.
-  - The config turns off proxy headers and the server header, and bounds connections before
-    authentication (security review M5): at most 16 at once (`limit_concurrency`), 5 seconds
-    idle keep-alive (`timeout_keep_alive`), and `h11_max_incomplete_event_size` of 16 KiB.
-    That last one caps only a head still incomplete: past 16 KiB without its end, h11 refuses
-    it (an unsigned 400). A larger head that arrives whole in one read, up to the 256 KiB asyncio
-    reads at a time, is parsed. What bounds a slow request is the 5-second deadline below, not a
-    size. uvicorn 0.52.4, the version `backend/uv.lock` locks, accepts these names (security
-    re-check).
-  - **Unpinned peers are dropped at accept** (security review N2). uvicorn counts a connection
-    toward `limit_concurrency` as soon as it is accepted, and a connection that never sends a byte
-    is never timed out. So without this, 16 silent connections from any local worker lock the phone
-    out, with an unsigned 503 (shown by the re-check).
-    - The listener passes `uvicorn.Config(http=…)` a subclass of uvicorn's h11 protocol. Its
-      `connection_made` reads the transport's peer address and closes the transport at once
-      unless it is one of the phone's two pinned addresses. Unpinned peers are then never counted
-      or parsed.
-    - The same subclass starts a deadline when the connection is made, and again after each
-      response: if the whole request, head and body, has not arrived within 5 seconds, the
-      connection is closed. A request that has fully arrived is left alone while the listener
-      answers it. A connection whose writes stay paused for 5 seconds (flow control: the client
-      is not reading its answers) is dropped too; a client that keeps reading is kept (F2455).
-    - These deadlines bound each connection, not the number of them. Anything at the phone's
-      address can still deny the app service by holding or reopening stalled requests: see the
-      [known limit](#signed-and-sealed-messages) on denial of service (F2457).
-    - **Built and tested (v0.6):** 16 silent connections from a local process leave the phone's
-      request answered, and the same test against uvicorn's own h11 protocol gets 503. A silent
-      connection, a half-sent head, a half-sent second head on a kept-alive connection, and 15
-      half-sent bodies from the pinned address are all closed after 5 seconds, and the phone's
-      request is then answered. So are 15 connections that pipeline requests and never read the
-      answers, within 8 seconds.
-- **Never `SO_REUSEPORT`** (security review S2). With it, a worker can bind the same address and
-  port while the listener runs, and take every connection (shown, T3). The sockets may set
-  `SO_REUSEADDR`, as uvicorn does; that lets no one bind the same address (shown, T2). No uvicorn
-  `reuse_port` option, no socket passed in from outside.
-- **Who starts it:** `scripts/run_viewer.sh`, beside the front and the backend, so `just up`, `just down`
-  and `just restart` start and stop it with the viewer.
-  - It starts only when `VIEWER_PHONE_BIND`, `VIEWER_PHONE_BIND6`, `VIEWER_PHONE_PEER` and
-    `VIEWER_PHONE_PEER6` are all set in `.env`.
-  - It refuses to start when a bind address is loopback or the wildcard address, or is outside
-    Tailscale's address ranges (its IPv4 shared-address block and its IPv6 prefix).
-  - It also refuses to start when a pinned phone address is outside those ranges, or equals one of
-    the Mac's own bind addresses (security review M1). A local process connects with the Mac's
-    own tailnet address, so pinning it would let every local worker through the pin.
-- **A failed bind fails closed and is shown to the owner** (F2335):
-  - At start, the listener tries to bind both addresses for up to 30 seconds, once a second.
-    Then it exits with an error. It never serves one family without the other.
-  - It writes its state (`serving` with its PID, or `not serving` with why: the port is held, the
-    address is missing) to `VIEWER_PHONE_STATE`, `phone.state` in the viewer's 0700 run folder
-    (`VIEWER_RUN_DIR`, `~/.hive/viewer`). Workers cannot write the PID it records there because
-    hive's sandbox denies them writes under `~/.hive`; the mode keeps out other users only, since
-    workers run as the owner (F2524).
-    `scripts/run_phone.sh` writes `starting` before it starts the listener. **That file is a hint only**
-    (security review N1): a listener killed without warning leaves it saying `serving`.
+- **The link:**
+  - It connects to `VIEWER_PHONE_RELAY` + `/v1/mac` with `Authorization: Bearer <the Mac
+    secret>`, sends the `open` frame with the session id and the phone token derived from the app
+    key, and waits for `opened` ([The relay](#the-relay)).
+  - `VIEWER_PHONE_RELAY` must be a `wss://` URL. `ws://127.0.0.1` is allowed only for tests
+    against a local relay.
+  - It handles each request frame as its own task, at most 16 at once. A frame past that is
+    dropped and logged, so the app sees no answer. One writer sends the response frames.
+  - After a drop, it reopens **the same session id with the same token**, with growing waits.
+    The app needs no new scan (F2939).
+  - It logs every 4000 its own link receives: another Mac took the session
+    ([Attacks and their outcome](#attacks-and-their-outcome)).
+  - Before it sends a response frame, it checks the frame's length. A frame over 1 MiB is
+    replaced by the 502 `source_failed` of an envelope over the cap, so a field added to the
+    frame later cannot make the relay close the Mac.
+- **The Mac secret** (decided by the owner, hive #9364, F2937): the listener reads it when it
+  starts from `~/.config/phone-relay/mac-secret` (file mode 600, folder mode 700), trimming the
+  final newline. `just phone-relay-secret` writes the file from a prompt with no echo, in a plain
+  terminal only, with `just phone-key`'s refusal guards. Nothing ever prints it.
+- **Its state is shown to the owner:**
+  - It writes its state to `VIEWER_PHONE_STATE`, `phone.state` in the viewer's 0700 run folder
+    (`VIEWER_RUN_DIR`, `~/.hive/viewer`): `serving` with its PID once `opened` arrives, and
+    `not serving` with why while the link is down (for example: the relay is unreachable, or it
+    refused the secret). Workers cannot write the PID it records there because hive's sandbox
+    denies them writes under `~/.hive`; the mode keeps out other users only, since workers run as
+    the owner (F2524). `scripts/run_phone.sh` writes `starting` before it starts the listener.
+    **That file is a hint only** (security review N1): a listener killed without warning leaves
+    it saying `serving`.
   - `just up` and `just health` pass only when all of these hold:
     - the state file's folder is the owner's, with mode 0700;
     - the PID recorded in the file is alive;
-    - `lsof -nP -iTCP:<port> -sTCP:LISTEN` shows that same PID listening on both of the Mac's
-      tailnet addresses at that port;
-    - nothing else listens on the port;
     - that PID is still the listener: its command, read with `ps`, runs
-      `session_viewer_backend.phone` (a PID reused after a crash is not).
+      `session_viewer_backend.phone` (a PID reused after a crash is not);
+    - the state file says `serving`.
 
-    Anything else is a failure. They print a line saying another program may hold the port, list
-    what `lsof` shows on that port (as the justfile already does for the viewer's ports, so the
-    owner knows what to stop), and exit non-zero. The viewer itself keeps running (AT D38).
-  - **Its exit never stops the viewer.** Today `run_viewer.sh` stops both servers as soon as either
-    one exits. SHE-1138 supervises the listener apart from that loop, so a listener that gives up
-    (or crashes) leaves the front and the backend running.
+    Anything else is a failure: they print why and exit non-zero. The viewer itself keeps
+    running (AT D38).
+  - **Its exit never stops the viewer.** The listener is supervised apart from the front and the
+    backend, so a listener that gives up (or crashes) leaves them running.
   - **Every exit that leaves the listener not serving** sends the owner a macOS notification:
-    "The phone listener is not serving: run just health". That covers a bind that gave up at
-    start, a later crash (security review N3), and the viewer's own exit, which stops the listener
-    with it (F2522); a stop the owner asks for (`just down`) sends none. Nothing restarts it on its own, since each
-    restart is a window for a squatter. `just health` fails until the owner restarts it.
+    "The phone listener is not serving: run just health". That covers a later crash (security
+    review N3) and the viewer's own exit, which stops the listener with it (F2522); a stop the
+    owner asks for (`just down`) sends none. The link reconnects by itself, but nothing restarts
+    the process on its own: `just health` fails until the owner restarts it.
   - Whether a notification from the background job that `just up` starts shows at all (for
     example when `just up` ran over SSH) is not checked. `just health` failing is the signal to
     rely on.
+- **Who starts it:** `scripts/run_viewer.sh`, beside the front and the backend, so `just up`,
+  `just down` and `just restart` start and stop it with the viewer.
 - **Why a separate process:**
   - The viewer's app (its trusted-host check, its write header, its transcript routes) stays as
     it is.
-  - Only the phone routes exist on the tailnet port.
+  - Only the phone routes are reachable through the relay.
   - A fault in one does not take down the other.
 - **It must run as the owner, outside any hive run:** `hive projects`, `hive room owner`,
   `hive cos send` and `hive cos thread` refuse every run (`owner_only`,
@@ -603,76 +741,80 @@ process, from this repository's backend package. It is not the viewer's backend 
 
 ## Threat model
 
-### Who can reach which port
+### Who can reach what
 
-| Port (on the work Mac) | Who can connect | What guards it |
+| What | Who can connect | What guards it |
 |---|---|---|
 | Viewer, Vite on loopback (`VIEWER_PORT`) and backend on loopback (`VIEWER_API_PORT`) | Every local process, sandboxed workers included (F2072, F2093) | Only the trusted-host check, which any local client passes: plain http, no token (AT D61, which shelved SHE-1100). **The app does not use these ports.** |
 | Viewer through `tailscale serve --http=80` on the tailnet name | Every device on the owner's tailnet; local processes through loopback | The same as above |
-| **App listener**, the Mac's two tailnet addresses, port 41732 | Every device on the owner's tailnet (unless the owner adds a Tailscale ACL); every local process through the Mac's own tailnet addresses (F2106); every app and web page on the phone | The phone's address pin, no `Origin`, the request signature; sealed bodies; bounded connections before authentication |
+| The relay's `/v1/phone` | Anyone on the internet | The phone token, then the app key's signature on every request; sealed bodies |
+| The relay's `/v1/mac` | Anyone on the internet | The Mac secret |
+| **App listener** | Nothing connects to it: it listens on no port, and dials out to the relay | What reaches it comes through the relay: see the two rows above |
 
 ### What each credential protects
 
 | Credential | Where it lives | What it protects | Who else can read it |
 |---|---|---|---|
-| **The app key** (and the signing and sealing keys derived from it) | The phone's keychain; the Mac's login keychain; the listener's memory | Every read and send on the app listener, against anything that can send from the phone's address other than the app (other apps on the phone, web pages there). The confidentiality of every body. The app's trust in the Mac's answers. | Unsandboxed processes running as the owner on the Mac: managers and the CoS (AT P13's known limit). Claude workers are refused the keychain: shown by security review T10 (`security` finds no keychain, and cannot add an item); hive denies the keychain folder to Claude and Codex workers (`hive/src/domain/options.rs`). Codex workers were not tested. |
+| **The app key** (and the signing and sealing keys, the phone token and the session id derived from it) | The phone's keychain; the Mac's login keychain; the listener's memory | Every read and send, against anything that is not the app (the relay, whoever holds the phone token or the Mac secret). The confidentiality of every body. The app's trust in the Mac's answers. | Unsandboxed processes running as the owner on the Mac: managers and the CoS (AT P13's known limit). Claude workers are refused the keychain: shown by security review T10 (`security` finds no keychain, and cannot add an item); hive denies the keychain folder to Claude and Codex workers (`hive/src/domain/options.rs`). Codex workers were not tested. |
+| **The phone token** (derived from the app key) | Derived on the phone and in the listener; the relay keeps only its SHA-256 | Joining the session as the phone. It gets no further than the signature. | The relay sees it in the `Authorization` header of each phone connection; that the proxy in front of the relay logs that header as `REDACTED` is a check of the first live test. Anyone who reads the app key can derive it. |
+| **The Mac secret** | `~/.config/phone-relay/mac-secret` on the work Mac (file 600, folder 700); the listener's memory; the relay's settings | Opening a session as the Mac | Unsandboxed processes running as the owner on the Mac, as for the app key. hive denies workers reading `~/.config/phone-relay` (hive's main at 7565ea9, SHE-1272). |
 | **The owner's lcs API key** | The lcs CLI's settings in the owner's config folder; the listener's memory | Full owner access to lcs. The listener uses it only to read lcs items. | Every worker already holds it (F1263; security review T11), so the listener adds no exposure to workers. The listener keeps it out of its subprocesses, its logs, its errors and the app ([lcs through its GraphQL API](#lcs-through-its-graphql-api)). |
 
 ### Attacks and their outcome
 
 | Attacker | What it tries | Outcome |
 |---|---|---|
-| A local worker | Connects to the listener on loopback | Connection refused: nothing listens there |
-| A local worker | Connects to the Mac's own tailnet address and port 41732 | Closed at accept: its peer address is the Mac's, not the phone's (shown, T7; the close at accept is N2's fix, tested in SHE-1138) |
-| A local worker | Binds the wildcard address on port 41732 while the listener runs | It gets only loopback traffic, which the listener never uses (shown, T1) |
-| A local worker | Binds the listener's exact address while it runs | "Address already in use", as long as the listener never sets `SO_REUSEPORT`, which the contract forbids (shown, T2 and T3) |
-| A local worker | Binds the IPv6 side of the port while the listener runs | The listener holds the Mac's IPv6 tailnet address too. A bind on that exact address fails with every socket option, as for IPv4 (shown by the re-check). A wildcard `[::]` bind with reuse options gets no tailnet traffic, as T1 showed for IPv4. This closes T6 and M4. |
-| A worker that took port 41732 while the listener was down (a restart race, shown, T4) | Reads the app's requests; answers with made-up data | It sees when the app calls, which of the three paths, and the rough body sizes. It reads no text, no project and no item: bodies are sealed. It cannot replay (address pin, nonce, 60-second window), and its answers fail the app's check, which tells the owner not to resend. No sandbox keeps a worker off the port (SHE-1145 D1), so the defence is the app refusing every response not sealed and signed with its key: the squatter can deny service but not deceive. The listener's failed bind is shown to the owner (`just up` and `just health` fail), so the squatter does not keep the port unnoticed. |
-| Another tailnet device | Calls any endpoint | Closed at accept. WireGuard stops it from spoofing the phone's address (by design, not tested: T8). |
-| A web page in Safari on the phone (same address) | POST, or a cross-origin fetch | 403 `origin_refused` |
-| The same page | A plain navigation or `<img>` GET (no `Origin`) | 401 `signature_missing`, unsigned. It also cannot read a cross-origin response: the listener sends no CORS headers. |
-| Another app on the phone | Calls any endpoint | 401: it has no app key (the iOS keychain is per app). **Not stopped:** by holding or reopening stalled requests it can deny the app service; it reads and sends nothing ([known limit](#signed-and-sealed-messages), F2457) |
-| Anyone | Replays a captured request | Refused: wrong address, or `nonce_reused`, or `time_skew` |
-| A local worker | Opens many connections before authentication | Each is closed at accept, before it counts toward the 16-connection limit, so a local worker cannot lock the phone out (N2's fix, tested in SHE-1138). Something at the phone's own address still can: the [known limit](#signed-and-sealed-messages) (F2457). Without that fix, 16 silent connections lock the phone out with an unsigned 503, while `just health` passes (shown by the re-check). |
+| The relay, or anyone between the relay's proxy and the relay | Reads the frames | It sees the fields outside the seal (method, target, time, nonce, status, signature), the rough body sizes and the timing (O8 A). It reads no text, no project and no item: bodies are sealed. |
+| The same | Drops, delays or replays frames | A replay is refused: `nonce_reused`, or `time_skew` past the 60-second window, except after a listener restart ([known limits](#signed-and-sealed-messages)). Dropping or delaying is a denial of service the app shows as no answer. **After a send,** it can deliver the signed `nonce_reused` of its replay and drop the real 201; the app treats every answer to a send other than a checked 201 as an unknown outcome and reads the thread first (F2954). |
+| The same | Sends a request of its own under a real nonce, before or instead of the app's | The Mac answers it with a signed 401 (`signature_missing`, `time_skew` or `signature_invalid`, all checked before the signature passes). A checked 401 then proves only that the Mac answered that nonce, not that it saw the app's request. If it also forwards the real send, drops its 201 and delivers that 401, the message is stored though the app was told "refused": hence the rule after a send (F2954). It cannot forge an answer or read a body. |
+| Whoever holds the phone token | Connects as the phone | It reaches the listener, but no further than the signature. It can replace the phone (the app gets 4000 and asks for a new scan), and send frames that each cost the Mac one HMAC: the relay limits connections per address, not frames. |
+| Whoever holds the Mac secret (the session id is not secret) | Connects as the Mac with the session id | It replaces the Mac (`sessions.rs:131`) and receives sealed requests, which it can neither read nor answer convincingly: its answers fail the app's check. With another token it closes the phone with 4000, and the app asks to pair again: a denial of service only. While the real Mac is also connected, each reconnect closes the other with 4000 in turn; the listener logs every 4000 on its own link. |
+| A local worker | Reads `~/.config/phone-relay/mac-secret` | Denied: hive denies workers that folder (hive's main at 7565ea9, SHE-1272). Without that, it would hold the Mac secret (the row above). |
+| A local worker | Takes the listener's place on the Mac | There is no port to take. Without the Mac secret, it cannot open the session on the relay. |
+| A web page, in Safari on the phone or anywhere | Opens the relay's `/v1/phone` | 401: a browser cannot set `Authorization` on a WebSocket, and a page has no token. |
+| Another app on the phone | Connects to the relay | 401: it has no app key, so no token (the iOS keychain is per app) |
+| Anyone | Replays a captured request | Refused: `nonce_reused`, or `time_skew`, except after a listener restart ([known limits](#signed-and-sealed-messages)) |
 | A worker | Files an lcs proposal or question with the owner as decider | **Not stopped: a known limit.** It shows on the owner's list as an lcs item. See [lcs items are not authenticated](#lcs-items-are-not-authenticated) (security review S3). |
-| The owner, by mistake | Runs `just phone-key` through an agent | Refused by the command (S5) |
-| A misconfiguration | The phone's pin set to the Mac's own address | The listener refuses to start (M1) |
+| The owner, by mistake | Runs `just phone-key` or `just phone-relay-secret` through an agent | Refused by the command (S5) |
+| A misconfiguration | `VIEWER_PHONE_RELAY` is not `wss://` | The listener refuses to start (`ws://127.0.0.1` only, for tests) |
 | The app itself, or a bug | Text over 4000 characters, a body over 32 KiB | 422 `text_invalid` / 413 `too_large`; nothing is stored |
-| A manager or the CoS (unsandboxed, the owner's user) | Reads the keychain item, or runs `hive cos send` itself | Not stopped: out of scope, as in AT P13 and AT D37 |
+| A manager or the CoS (unsandboxed, the owner's user) | Reads the keychain item or the Mac secret, or runs `hive cos send` itself | Not stopped: out of scope, as in AT P13 and AT D37 |
 | A worker | Reads the phone conversation through the viewer (the CoS's transcript) | **Not stopped: a risk AT D61 accepts.** The viewer has no credential (F2093); SHE-1100, which would have closed it, is shelved (F2506) |
 
-**No sandbox keeps a worker off the port (SHE-1145 D1):** neither Claude Code's
-`allowLocalBinding` nor macOS Seatbelt can express "loopback only", so a worker's sandbox cannot be
-made to refuse every bind except loopback. The threat of a program holding the port (T4, T6) is met
-on the app's side: the app refuses every response that is not sealed and signed with its own key.
-A squatter can still hold the port. That is a denial of service the app shows, not prevents.
-
-The security pass of SHE-1138 runs every row it can, plus the new read endpoints' reach: they
+The security pass of SHE-1277 runs every row it can, plus the new read endpoints' reach: they
 gather every project's owner room and lcs items, so their only door must be the listener.
 
 ## Common rules for every endpoint
 
-- **Base URL:** `http://<the Mac's tailnet name>:<port>`, entered by the owner in the app's
-  settings, e.g. `http://example-mac.tailnet.ts.net:41732`.
-- **Every request** carries the three `X-Phone-*` headers. A POST also carries
-  `Content-Type: application/json` (else 415 `not_json`), and its body is the sealed envelope.
-- **Every response** is `application/json; charset=utf-8`, with `Cache-Control: no-store`. It is
-  signed and sealed by the rule in [Signed and sealed messages](#signed-and-sealed-messages): every
-  response to a request from the phone's addresses with a well-formed nonce.
+- **The relay URL:** `wss://<the relay's host>`, from the pairing QR code, e.g.
+  `wss://relay.example.net` ([The relay](#the-relay)).
+- **Every request** is one request frame ([Framing](#framing)). A POST's `body` is the sealed
+  envelope, and the GET's is `""`.
+- **Every response** is one response frame, signed and sealed by the rule in
+  [Signed and sealed messages](#signed-and-sealed-messages).
 - **The JSON in each endpoint section is the plaintext** inside the seal, for requests and
-  responses alike. On the wire, every body is `{"sealed":"…"}`.
+  responses alike. In the frame, every body is `{"sealed":"…"}`.
 - **JSON** is UTF-8. The listener serializes it with `ensure_ascii=False`, so a character outside
   ASCII is written as its UTF-8 bytes, not as a `\u` escape.
-- **Size:** no response envelope exceeds 6 MiB as sent. For example, a 200-message thread of 4000
-  four-byte characters each is about 3.2 MB of plaintext and about 4.3 MB sealed. The app refuses a
-  decoded response over 8 MiB.
-  - Control characters escape to 6 bytes each in JSON, so a full thread of them would exceed the
-    cap (F2368). The listener then drops messages from the far end (the oldest without `after`,
-    the newest with it) and sets `truncated: true`. Any other answer over the cap is a 502.
+- **Size** (SHE-1268 D1, O1 A): no response envelope exceeds **1,048,439 bytes** as sent.
+  - That is the relay's 1,048,576-byte frame limit minus the 137 bytes a response frame adds
+    around its envelope: the fixed fields, the 22-character nonce, the 3-digit status, the
+    43-character signature, and a backslash before each of the envelope's 4 quotes. The framing
+    vector shows it: its 529-byte response frame holds a 392-byte envelope.
+  - A thread over the cap loses messages from its far end (the oldest without `after`, the
+    newest with it) and sets `truncated: true`. Computed worst cases for messages of 4000
+    characters: 190 messages fit when the text is ASCII, 48 when every character takes 4 bytes,
+    and 32 when every character is a control character (escaped to 6 bytes, F2368).
+  - Any other answer over the cap is a 502 `source_failed`. The overview has no count cap on its
+    items, so no bound on its size can be computed; over the cap it answers 502. Its live size is
+    measured in the first live test (SHE-1268's design, section 5), and answers split over
+    several frames come only if it does not fit (O1).
+  - The app sets its WebSocket receive limit to admit a 1,048,576-byte frame. The relay lets no
+    larger frame through.
 - **Times** are RFC 3339 UTC to the second, with a `Z` suffix: `2026-11-26T17:20:05Z`. That holds
-  for every time inside a body, `server_time` included. Only the `X-Phone-Time` header is Unix
-  seconds. Sources that give minutes (`hive room --json`, `deck list --json`) are normalized, with
-  `:00` seconds.
+  for every time inside a body, `server_time` included. Only the frame's `time` is Unix seconds.
+  Sources that give minutes (`hive room --json`, `deck list --json`) are normalized, with `:00`
+  seconds.
 - **Text:** every string is plain text written by agents or by the owner. The app shows it as
   plain text: no Markdown, HTML or link detection, and no tappable URLs in v1.
 - **Errors** have one plaintext shape: `{"error": "<code>", "detail": "<one sentence a person can act on>"}`.
@@ -688,44 +830,42 @@ gather every project's owner room and lcs items, so their only door must be the 
 | 400 | `bad_request` | A value is malformed (e.g. `"after": "abc"`) |
 | 400 | `seal_invalid` | A POST's seal does not open, or its plaintext is not the endpoint's JSON |
 | 401 | `signature_missing`, `signature_invalid`, `time_skew`, `nonce_reused` | See [Signed and sealed messages](#signed-and-sealed-messages) |
-| 403 | `peer_refused`, `origin_refused` | See [The app listener](#the-app-listener) |
-| 404 | `not_found`, `unknown_project` | Any other path; a project `hive projects` does not list |
+| 404 | `not_found`, `unknown_project` | Any other target; a project `hive projects` does not list |
 | 409 | `no_cos` | A send to a project with no recorded CoS |
-| 413 | `too_large` | A body over 32 KiB as sent |
-| 415 | `not_json` | A POST without `Content-Type: application/json` |
+| 413 | `too_large` | A request body (the envelope) over 32 KiB |
 | 422 | `text_invalid` | Text blank after trimming, over 4000 characters or 16 KiB, not a string, or extra fields |
 | 429 | `rate_limited` | Over a limit below; the sealed `retry_after` gives the seconds to wait |
-| 502 | `source_failed` | `hive`, `deck`, `claude` or lcs failed, timed out (10 s), or answered an unexpected shape, for a part the endpoint cannot do without |
+| 502 | `source_failed` | `hive`, `deck`, `claude` or lcs failed, timed out (10 s), or answered an unexpected shape, for a part the endpoint cannot do without; or an answer over the size cap |
 | 500 | `internal_error` | A bug in the listener; its log on the Mac says which (v0.6) |
-| 503 | `not_configured` | The app key is missing from the Mac's keychain |
+| 503 | `not_configured` | The app key is missing from the Mac's keychain. Unsigned and unsealed ([Framing](#framing)) |
+
+v0.6's 403 `peer_refused`, 403 `origin_refused` and 415 `not_json` are gone in v0.7: there is no
+peer address, no `Origin` header and no `Content-Type` in a frame. The seal check still refuses a
+bad body.
 
 - **Rate limits** (per listener, since there is one client), counted only on requests that pass
-  the address and signature checks:
+  the signature check:
   - 60 requests a minute in all;
   - 10 sends a minute.
 
-  Before those checks, refusals cost nothing to compute, and they are logged at most once a
-  minute per peer address. Connections before authentication are bounded (see
-  [Which process runs the listener](#which-process-runs-the-listener)).
-- **Logging:** the listener logs time, method, path, status and duration. It logs the peer address
-  only for 403. It never logs headers, bodies, plaintext or text.
+  Frames dropped before that check are logged at most once a minute. At most 16 requests are
+  handled at once ([Which process runs the listener](#which-process-runs-the-listener)).
+- **Logging:** the listener logs time, method, target, status and duration. It never logs a
+  frame's body, plaintext, text, signature or token, nor the Mac secret.
 - **Versioning:** the path carries the major version (`/phone/v1/`). New fields may appear in v1
   plaintexts, and the app ignores fields it does not know. A removed or changed field, or a change
-  to the message format, means `/phone/v2/`.
+  to the message format, means `/phone/v2/`. v0.7 changes the carrier only: the signed and sealed
+  message is unchanged, so the path stays `/phone/v1/`, and both vectors still hold.
 
 ## GET /phone/v1/overview
 
 One call fills both the overview and the owner's list, so one refresh costs one fan-out on the
 Mac.
 
-**Request:** no query, no body.
+**Request:** no query, and an empty `body`.
 
-```http
-GET /phone/v1/overview HTTP/1.1
-Host: example-mac.tailnet.ts.net:41732
-X-Phone-Time: 1795713600
-X-Phone-Nonce: 3hT0yQe9W1aZk7LmNc2v_A
-X-Phone-Signature: 0b7cQ8m3...
+```json
+{"type":"request","method":"GET","target":"/phone/v1/overview","time":"1795713600","nonce":"3hT0yQe9W1aZk7LmNc2v_A","signature":"0b7cQ8m3...","body":""}
 ```
 
 **Response 200** (the plaintext inside the seal):
@@ -890,17 +1030,13 @@ messages, the CoS's replies, and the CoS's tells (SHE-1127 D2). Reading it marks
 CoS's own `hive cos inbox` is what marks. It is a POST so that the project's name travels sealed,
 never in the path.
 
-**Request** (the plaintext inside the seal):
+**Request:**
 
-```http
-POST /phone/v1/thread HTTP/1.1
-Content-Type: application/json
-X-Phone-Time: 1795713630
-X-Phone-Nonce: Vx8kQ2mN5bT0pL7cR3sA_w
-X-Phone-Signature: Zr4Tq1...
-
-{"sealed":"…"}
+```json
+{"type":"request","method":"POST","target":"/phone/v1/thread","time":"1795713630","nonce":"Vx8kQ2mN5bT0pL7cR3sA_w","signature":"Zr4Tq1...","body":"{\"sealed\":\"…\"}"}
 ```
+
+The plaintext inside the seal:
 
 ```json
 {"project": "deck", "after": 12}
@@ -943,6 +1079,9 @@ X-Phone-Signature: Zr4Tq1...
   `truncated` says whether older ones exist. With `after`, at most 200 messages above it are
   returned, and `truncated: true` means: call again with the last id. Older history beyond 200 is
   not reachable in v1.
+  - `truncated` is also `true` when messages were dropped to fit the size cap
+    ([Common rules](#common-rules-for-every-endpoint), "Size"). Fewer than 200 messages then come
+    back, and the app pages on the same way.
 - An empty `messages` is a normal answer.
 
 **Errors:** 400 `bad_request` (a bad `after` or an extra field), 400 `seal_invalid`, 404
@@ -960,14 +1099,8 @@ notice with no text in it.
 
 **Request:**
 
-```http
-POST /phone/v1/send HTTP/1.1
-Content-Type: application/json
-X-Phone-Time: 1795713660
-X-Phone-Nonce: Rk2pW8xYc0Qm4Vb6Ns1t_g
-X-Phone-Signature: Hq9Lr2...
-
-{"sealed":"…"}
+```json
+{"type":"request","method":"POST","target":"/phone/v1/send","time":"1795713660","nonce":"Rk2pW8xYc0Qm4Vb6Ns1t_g","signature":"Hq9Lr2...","body":"{\"sealed\":\"…\"}"}
 ```
 
 The plaintext inside the seal:
@@ -1002,17 +1135,26 @@ The plaintext inside the seal:
 - 400 `seal_invalid`; 404 `unknown_project`.
 - 409 `no_cos`: the project has no recorded CoS. `hive cos send` would store the message all the
   same, so the listener refuses before calling it.
-- 413 `too_large`; 415 `not_json`.
+- 413 `too_large`.
 - 422 `text_invalid`: blank, over 4000 characters or 16 KiB, not a string, or other fields
   present.
 - 429 `rate_limited`: over 10 sends a minute.
 - 502 `source_failed`: `hive cos send` failed. Nothing was stored, or the listener cannot tell.
 
-**Retries:** the listener does not deduplicate.
+**After a send** (F2954, decided with the app team): only a checked 201 is believed.
 
-- On a timeout, a 502 or an answer it cannot check, the app first reads the thread (`after` set to
-  its last id) and looks for its text from the owner.
-- It offers "send again" only when the text is not there, and never resends by itself.
+- **Every other answer, checked or not, is an unknown outcome:** a checked 4xx or 5xx, a
+  `nonce_reused`, an answer it cannot check, and no answer at all (the socket closed, the relay's
+  `{"type":"relay","mac":"closed"}`, or the app's timeout).
+  - Why: the relay can send a request of its own under the real nonce and get a signed 401 for
+    it, then forward the real send, drop its 201 and deliver that 401. A checked refusal then does
+    not prove that the message was not stored
+    ([Attacks and their outcome](#attacks-and-their-outcome)).
+- **After an unknown outcome,** the app first reads the thread (`after` set to its last id) and
+  looks for its text from the owner. A checked refusal (`text_invalid`, `no_cos`,
+  `rate_limited`, …) still shows its reason once the thread has been read.
+- It offers "send again" only when the text is not there, and never resends by itself. The
+  listener does not deduplicate.
 - A retry is a new request, with a new nonce and a new seal.
 
 ## Where each part of the overview comes from
@@ -1224,7 +1366,7 @@ the alternative. It would do the same with more code, in Rust, and widen SHE-113
 **The question:** what puts something on the owner's list? Today the Signal relay's model decides,
 reading owner-room text. On 2026-11-26 the owner found that this was wrong. An owner room is the
 managers' channel to their CoS, and the CoS settles most questions itself (AT D17, D40). So the
-relay sent the owner decisions that were already settled (SHE-1127 D2, "why").
+Signal relay sent the owner decisions that were already settled (SHE-1127 D2, "why").
 
 ### The answer (D1): structured sources only, owner rooms never on the list
 
@@ -1244,7 +1386,7 @@ manager's question in an owner room never reaches the list by itself. It reaches
 CoS tells the owner.
 
 - **What it needs built:** SHE-1127 D2's `hive cos tell` and its sender column (the daemon team,
-  for the relay too). On the Mac, SHE-1138 reads threads, lcs and `claude agents`. It needs no
+  for the Signal relay too). On the Mac, SHE-1138 reads threads, lcs and `claude agents`. It needs no
   mark on `hive post` and no model.
 - **Cost per refresh:** no model call and no money. A few subprocesses and calls in parallel (one
   `hive cos thread` per project with a CoS, lcs's GraphQL API, `claude agents`, `deck`), within the
@@ -1264,7 +1406,7 @@ CoS tells the owner.
 - **A. Managers mark owner-room posts** (a kind on `hive post owner`). Rejected: the post goes to
   the CoS, which settles most such questions itself (AT D17, D40), so a mark would still send settled questions
   to the owner. It would also be a second mark beside D2's tell.
-- **B. A model classifies owner-room text** (as the relay did). Rejected: this is exactly what
+- **B. A model classifies owner-room text** (as the Signal relay did). Rejected: this is exactly what
   sent the owner settled decisions. It also costs a model call for each new post, it can misjudge,
   and agent-written text can steer it.
 - **C. Both A and B.** Rejected for both reasons, and it has the most code.
@@ -1303,13 +1445,14 @@ from AT decisions under AT D40). D2 amends AT D36, AT D37 item 2 and AT D39.
 - **Sealed bodies:** ChaCha20-Poly1305 under a key derived from the app key with HKDF, with the
   `cryptography` package as a new dependency on the Mac (F2335, the deck manager's decision on the
   security review).
-- **A failed bind fails closed** and is shown to the owner (F2335).
+- **A listener that is not serving is shown to the owner** (F2335): v0.6's failed bind, and since
+  v0.7 a link to the relay that is down.
 - **The app key** is stored in the Mac's login keychain, not as a hash, because signatures need
   the key (within SHE-1138's "hash or keychain").
-- **The listener's process:** a separate uvicorn process from this repository, started by
+- **The listener's process:** a separate process from this repository, started by
   `run_viewer.sh` (AT P13's proposal, taken up by AT D36 and D39).
-- **Plain HTTP over the tailnet**, with an ATS exception for `ts.net` only (AT D34). HTTPS stays
-  the owner's choice and is not needed here.
+- **Plain HTTP over the tailnet**, with an ATS exception for `ts.net` only (AT D34): replaced in
+  v0.7 by the relay, below.
 - **Permission prompts** come from `claude agents --json` (open point 2).
 - **lcs items are matched to projects** through hive runs' issues ([lcs items to projects](#lcs-items-to-hive-projects)).
 - **"Not now"** is phone-only (the CoS's v1 choice under AT D17).
@@ -1318,7 +1461,40 @@ from AT decisions under AT D40). D2 amends AT D36, AT D37 item 2 and AT D39.
 decider is the owner, and sessions waiting on a prompt, with owner rooms as news only. It follows
 the owner's direction of 2026-11-26.
 
-## Notes for SHE-1138 (Mac side)
+**Settled in v0.7** (AT D75, the app reaching the Mac through a public relay; SHE-1268 D1 by the
+CoS, and F2954 with the app team agreeing):
+
+- **O1 A, the size cap:** the envelope cap is 1,048,439 bytes, and a thread pages through
+  `truncated`. Answers split over several frames come only if the measured live overview does
+  not fit.
+- **O2 B, pairing:** the session id and the phone token are derived from the app key with HKDF;
+  the QR code holds the relay URL and the app key ([Pairing](#pairing)).
+- **O5, the relay's public name** is decided in SHE-1268 D1. It is not written here: no real
+  address appears in this file.
+- **O6 A:** the listener's WebSocket client is the `websockets` package, scanned with osv-scanner.
+- **O7 A, the tailnet mode goes:** the listener only dials out to the relay.
+- **O8 A, the frame's head stays readable by the relay:** sealing it too would change the signed
+  bytes and both vectors.
+- **A relay 401 means "the Mac is not on the relay":** retry with growing waits, in the foreground
+  only. Only a 4000 on the current socket means "paired elsewhere"
+  ([What the app does with the link](#what-the-app-does-with-the-link)).
+- **After a send, only a checked 201 is believed** ([After a send](#post-phonev1send)).
+- **hive denies workers reading `~/.config/phone-relay`**, where the Mac secret lives (hive's main
+  at 7565ea9, SHE-1272).
+
+## Open points for a later version
+
+- **Bind the request's signature into the response string** (F2954, the app team's proposal). A
+  signed answer now proves only that the Mac answered its nonce, so the relay can pass off the
+  Mac's answer to a request of its own as the answer to the app's
+  ([Attacks and their outcome](#attacks-and-their-outcome)). Adding the request's `signature` as
+  a line of the response string would close that, and the app could believe a checked refusal
+  after a send again. It changes the signed bytes and both vectors, so by the versioning rule it
+  means `/phone/v2/`, and it is not in v0.7.
+
+## Notes for the Mac side (SHE-1138, SHE-1277)
+
+SHE-1138 built the v0.6 listener; SHE-1277 moves it to the relay for v0.7.
 
 - **Hive changes:**
   - Required, built in SHE-1138: the list of projects with a recorded CoS, with JSON.
@@ -1334,41 +1510,41 @@ the owner's direction of 2026-11-26.
   asked of the CLI (LCS D25, F2131). See [lcs through its GraphQL API](#lcs-through-its-graphql-api).
 - **`hive room --json`** gives `time` to the minute, in `YYYY-MM-DD HH:MM` (UTC). Normalize it to
   RFC 3339.
-- **The build cache** (15 seconds) and the rate limits are in memory. A restart clears them.
+- **The build cache** (15 seconds), the nonce cache and the rate limits are in memory. A restart
+  of the process clears them; a reconnect of the link does not.
 - **The trusted-host check:** the listener's own app does not use the viewer's trusted-host list.
-  The address pin replaces it.
-- **A new dependency:** `cryptography` (HKDF and ChaCha20-Poly1305), in the backend's manifest and
-  lock file. It is scanned (osv-scanner) like any new dependency (F2335).
-- **Configuration:** `VIEWER_PHONE_BIND`, `VIEWER_PHONE_BIND6`, `VIEWER_PHONE_PEER`,
-  `VIEWER_PHONE_PEER6` and `VIEWER_PHONE_PORT` in `.env` (gitignored), with `.env.example`
-  showing the names only, never real addresses.
-- **No sandbox rule keeps workers off the port (SHE-1145 D1):** neither Claude Code's
-  `allowLocalBinding` nor macOS Seatbelt can express "loopback only", so there is no follow-up for
-  the daemon team. A program holding the port is met on the app's side: the app refuses every
-  response not sealed and signed with its own key. A squatter can still hold the port, which is a
-  denial of service the app shows, not prevents.
+  It has no port: only frames from the relay reach it.
+- **Dependencies:** `cryptography` (HKDF and ChaCha20-Poly1305), and since v0.7 `websockets` for
+  the link (SHE-1268 D1, O6 A), in the backend's manifest and lock file. Each is scanned
+  (osv-scanner) like any new dependency (F2335).
+- **Configuration:** `VIEWER_PHONE_RELAY` in `.env` (gitignored), with `.env.example` showing the
+  name only, never a real address. v0.6's `VIEWER_PHONE_BIND`, `VIEWER_PHONE_BIND6`,
+  `VIEWER_PHONE_PEER`, `VIEWER_PHONE_PEER6` and `VIEWER_PHONE_PORT` go. The Mac secret is in
+  `~/.config/phone-relay/mac-secret`, never in `.env`.
 - **Tests:**
-  - the peer, `Origin` and signature checks in that order;
-  - a stale time and a reused nonce;
-  - response signatures, and which responses are signed and sealed (M2);
+  - frames the Mac cannot answer (not JSON, not a request, a malformed nonce) dropped without an
+    answer; any other malformed field answered with the signed 401 `signature_missing`;
+  - the signature checks in order; a stale time and a reused nonce;
+  - response signatures, and which responses are signed and sealed: all but 503
+    `not_configured`, whose `signature` is `null`;
   - seals: round trip; a body moved to another
     request (wrong associated data) is refused; padding to 256 bytes;
-  - after the listener starts, a second bind on each of its two addresses, with and without
-    `SO_REUSEADDR` and `SO_REUSEPORT`, fails (S2);
-  - a held port: the listener exits after its retries, `just health` fails and names what holds
-    the port, a notification is sent, and the front and the backend keep running (fail closed, AT D38);
-  - a stale state file: kill the listener with SIGKILL, then `just health` fails, even with
-    another process listening on the port (N1);
-  - unpinned peers closed at accept: 16 silent local connections leave the phone's request
-    answered, and a silent connection is closed after 5 seconds (N2);
-  - the configuration checks: a pin equal to a bind address, or outside Tailscale's ranges, is
-    refused (M1);
-  - `just phone-key` refuses without a terminal, and under `CLAUDECODE` or `HIVE_RUN_ID` (S5);
-  - the listener's signing and sealing code against the test vector and the sealed-envelope
-    vector above (`backend/tests/test_phone_vector.py` already checks the vectors themselves);
+  - the size cap: an answer whose envelope is over 1,048,439 bytes is a 502, a thread is cut to
+    fit with `truncated: true`, and a response frame over 1 MiB is never sent;
+  - at most 16 requests in flight; responses matched by nonce, in any order;
+  - the link: the session id and the phone token derived as in [Pairing](#pairing); after a
+    drop, the same session id and token reopened; `not serving` in the state file while the link
+    is down; every 4000 logged;
+  - `VIEWER_PHONE_RELAY` other than `wss://` (or `ws://127.0.0.1`) refused at start;
+  - a stale state file: kill the listener with SIGKILL, then `just health` fails (N1);
+  - `just phone-key` and `just phone-relay-secret` refuse without a terminal, and under
+    `CLAUDECODE` or `HIVE_RUN_ID` (S5); the Mac secret never in a log;
+  - the listener's signing and sealing code against the test vector, the sealed-envelope vector
+    and the framing vector above (`backend/tests/test_phone_vector.py` already checks the vectors
+    themselves);
   - the lcs key absent from subprocesses' environment; `warnings[]` and `detail` fixed sentences;
     no lcs call to a non-HTTPS address (S4);
-  - 413, 415 and 422 bodies;
+  - 413 and 422 bodies;
   - each source failing alone (a warning, not a 502);
   - a tell on the list until a settle row names it, whatever the owner wrote; replies and settle
     rows never on the list; an owner-room post never on the list;
@@ -1376,25 +1552,36 @@ the owner's direction of 2026-11-26.
 - **`README.md`'s "HTTP API"** lists the listener's three routes and its rules under "The iPhone
   app's listener", and links here for the contract.
 
-## Notes for SHE-1139 (the app)
+## Notes for the app (SHE-1139, SHE-1267)
 
-- **Settings:** the host (e.g. `example-mac.tailnet.ts.net`), the port (default 41732) and the
-  app key. Only the key is secret, and it lives in the keychain.
-- **Both address families:** the listener serves the Mac's IPv4 and IPv6 tailnet addresses, so
-  URLSession may use either.
+SHE-1139 built the app against v0.6; SHE-1267 moves it to the relay for v0.7.
+
+- **Settings:** the relay URL and the app key, both from the one pairing QR code
+  ([Pairing](#pairing)), both in the keychain. The session id and the phone token are derived
+  from the key, never stored apart. The ATS exception for `ts.net` goes: `wss` to the relay's
+  public name needs none.
 - **Signing and sealing:** with CryptoKit:
-  - `HKDF<SHA256>` derives the signing and sealing keys from the app key;
+  - `HKDF<SHA256>` derives the signing and sealing keys, the phone token and the session id from
+    the app key;
   - `HMAC<SHA256>` and `SHA256` sign;
-  - `ChaChaPoly` seals and opens (its `combined` form is the envelope's layout).
+  - `ChaChaPoly` seals and opens (its `combined` form is the envelope's layout);
+  - a Crockford base32 encoder writes the session id.
 
   The app checks every response's signature and opens its seal before it reads anything from it.
+- **The WebSocket:** `<relay URL>/v1/phone?session=<session id>` with
+  `Authorization: Bearer <phone token>`. The app sets the receive limit (`maximumMessageSize`)
+  explicitly to admit a 1,048,576-byte frame, and follows
+  [What the app does with the link](#what-the-app-does-with-the-link) for 401s, closes and
+  retries.
 - **An answer it cannot check:** follow [What the app does with an answer it cannot check](#signed-and-sealed-messages).
-  Show the warning, take no header, never resend by itself, and read the thread first after a
-  send.
-- **Fixtures:** until SHE-1138 is live, use this file's example plaintexts as fixtures. The
-  signature code is tested against the [test vector](#signed-and-sealed-messages), and the seal
-  code against the sealed-envelope vector: seal the request plaintext to the exact body, and open
-  the response body to its plaintext.
+  Show the warning, take nothing from it, and never resend by itself.
+- **After a send:** only a checked 201 is believed; for anything else, read the thread first
+  ([After a send](#post-phonev1send)).
+- **Fixtures:** until SHE-1277 is live, use this file's example plaintexts as fixtures. The
+  signature code is tested against the [test vector](#signed-and-sealed-messages), the seal code
+  against the sealed-envelope vector (seal the request plaintext to the exact body, and open the
+  response body to its plaintext), the framing against the framing vector, and the derivation and
+  base32 code against the phone token and session id rows.
 - **AT D53:**
   - A project with `needs == 0` is one line, built on the phone from its fields. For example:
     `meadow: 2 runs working, nothing for you`, or `meadow: nothing running, nothing for you`.
@@ -1403,8 +1590,6 @@ the owner's direction of 2026-11-26.
 - **Errors** (from checked answers only):
   - `time_skew`: tell the owner the phone's clock is off.
   - `signature_invalid`: tell the owner to check the app key.
-  - A 403 (`peer_refused`, `origin_refused`) is never signed, so it is an unchecked answer: tell
-    the owner that the Mac refused this device, or that another program may hold the port.
 - **lcs items:** show `filed_by` as "filed by <name> (not checked)", mark the item as one any
   agent could file, and offer no action on it ([lcs items are not authenticated](#lcs-items-are-not-authenticated)).
 - **Plain text everywhere:** no links, Markdown or HTML from any field.
