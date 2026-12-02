@@ -917,9 +917,11 @@ X-Phone-Signature: Zr4Tq1...
 {
   "project": "deck",
   "messages": [
-    {"id": 13, "at": "2026-11-26T15:31:07Z", "from": "owner", "answers": null, "text": "Where is the contract at?"},
-    {"id": 14, "at": "2026-11-26T15:33:40Z", "from": "cos", "answers": 13, "text": "The draft is written. The security review starts next."},
-    {"id": 17, "at": "2026-11-26T16:02:12Z", "from": "cos", "answers": null, "text": "The contract asks you one question, Q1. Answer here when you can."}
+    {"id": 13, "at": "2026-11-26T15:31:07Z", "from": "owner", "answers": null, "settles": null, "text": "Where is the contract at?"},
+    {"id": 14, "at": "2026-11-26T15:33:40Z", "from": "cos", "answers": 13, "settles": null, "text": "The draft is written. The security review starts next."},
+    {"id": 17, "at": "2026-11-26T16:02:12Z", "from": "cos", "answers": null, "settles": null, "text": "The contract asks you one question, Q1. Answer here when you can."},
+    {"id": 18, "at": "2026-11-26T16:40:55Z", "from": "owner", "answers": null, "settles": null, "text": "Q1: take the structured option."},
+    {"id": 19, "at": "2026-11-26T16:42:30Z", "from": "cos", "answers": null, "settles": 17, "text": "Q1 is answered and recorded. Nothing more is needed from you on it."}
   ],
   "truncated": false
 }
@@ -928,9 +930,14 @@ X-Phone-Signature: Zr4Tq1...
 - **`messages`:** oldest first, each exactly as `hive cos thread --json` prints it.
   - `id`: numbered across all projects, so ids within one thread have gaps.
   - `from`: `owner` or `cos`, from the sender column that SHE-1127 D2 adds.
-  - `answers`: the owner's message id that a reply answers, else `null`. A `cos` message with
-    `answers: null` is a tell. The app shows tells and replies in the same thread; it may mark a
-    tell as "from the CoS, for you".
+  - `answers`: the owner's message id that a reply answers, else `null`. Always present.
+  - `settles`: the id of the tell that a settle row settles (`hive cos settle`, SHE-1142), else
+    `null`. Always present.
+  - A `cos` message with `answers: null` and `settles: null` is a tell. One with `settles` set is
+    a settle row: it shows in the conversation and is never an item
+    ([CoS tells](#cos-tells-on-the-owners-list)). The app shows tells, replies and settle rows in
+    the same thread; it may mark a tell as "from the CoS, for you". In the example, 17 is a tell,
+    18 is the owner's message (it settles nothing by itself), and 19 settles 17.
   - `text`: 1 to 4000 characters.
 - **`truncated`:** with `after` null, at most the newest 200 messages are returned, and
   `truncated` says whether older ones exist. With `after`, at most 200 messages above it are
