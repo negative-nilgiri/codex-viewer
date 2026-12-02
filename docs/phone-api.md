@@ -286,6 +286,9 @@ copy keeps unchanged apart from its variables' names.
     (`sessions.rs:193-208`). So while the Mac is away (asleep, its listener restarting, the
     relay restarted), the app gets 401. Once the Mac reopens the same session id with the same
     token, the app's next try gets in: nothing has to be scanned again (F2939).
+  - The relay answers **HTTP 429** to a client address with 20 requests or WebSockets already
+    open, or past a burst of 20 requests at 5 a second on `/v1/*` (`limits.rs:17-21`,
+    `:73-95`, `:135-153`).
 - **Relay notices,** sent by the relay itself: `{"type":"relay","mac":"connected"}` when both
   sides are there, and `{"type":"relay","mac":"closed"}` when the Mac leaves (`sessions.rs:138-154`,
   `:200-212`). They are hints, not answers from the Mac: anyone running the relay can fake them.
@@ -312,13 +315,14 @@ copy keeps unchanged apart from its variables' names.
 - **Only in the foreground.** The app connects, and retries, only while it is in the
   foreground, never in the background. It connects again when it returns to the foreground.
 - **A 401 to the upgrade** means "the Mac is not on the relay", never "pair again". The app
-  retries with growing waits: the k-th retry in a row waits `min(8, 2^k)` seconds, k counting
-  from 0 (1, 2, 4, 8, 8, … seconds). k goes back to 0 once the relay accepts a connection.
+  retries with growing waits of `min(8, 2^n)` seconds, where n is the number of retries in a row
+  before this one: 1, 2, 4, 8, 8, … seconds. n goes back to 0 once the relay accepts a
+  connection.
   While it keeps getting 401, it shows: "The Mac is not reachable through the relay. If you
   paired again, scan the new code."
 - **A socket that ends** with 1000, with 4001, or without a close frame (the network, or the
-  relay's 30-second read deadline), and a connection that fails before the upgrade: the app
-  reconnects with the same waits. After a 1000 the next tries get 401 until the Mac is back.
+  relay's 30-second read deadline), a 429 to the upgrade, and a connection that fails before the
+  upgrade: the app reconnects with the same waits, without the sentence above. After a 1000 the next tries get 401 until the Mac is back.
 - **A 4000 on the current socket** (the one the app opened last) means "paired elsewhere":
   another phone took the session. The app stops retrying and asks the owner to scan the code
   again. **A 4000 on a socket the app has already left** comes from its own reconnect, and is
