@@ -194,8 +194,13 @@ archive source session:
 # Run all focused backend and frontend checks.
 test: test-backend test-frontend
 
-# The gate (hive check <sha> -- just check): the backend and frontend tests; the relay link tests skip without PHONE_RELAY_BINARY.
-check: test
+# The gate (hive check <sha> -- just check), in a fresh checkout too: the frontend's dependencies when missing, then just test (the relay link tests skip without PHONE_RELAY_BINARY).
+check: frontend-dependencies test
+
+# Install the frontend's dependencies when they are missing, as setup does, without the rest of setup.
+[private]
+frontend-dependencies:
+    @[[ -d frontend/node_modules ]] || npm --prefix frontend ci --silent
 
 # Run the backend tests.
 test-backend:
