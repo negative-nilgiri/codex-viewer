@@ -21,6 +21,8 @@ from pathlib import Path
 
 import pytest
 from test_phone_app import APP_KEY, FakeSources, opened, request_frame
+from test_phone_key import fake_bin
+from test_phone_vector import b64
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
@@ -370,6 +372,42 @@ def test_frames_it_cannot_answer_are_dropped_and_logged(stand_in, tmp_path, capl
         "Dropped a frame of an unknown type",
     ):
         assert line in caplog.text
+
+
+def test_the_process_reads_its_secret_file_dials_and_stops_on_term(stand_in, tmp_path):
+    """The whole start: the secret from ~/.config/phone-relay/mac-secret, the app key from the
+    keychain (a fake security), the link to the stand-in, then TERM: `not serving: stopped`."""
+    secret_file(tmp_path, stand_in.secret + "\n")
+    folder = fake_bin(tmp_path, security_answer=b64(APP_KEY) + "\n")
+    state = tmp_path / "run" / "phone.state"
+    listener = subprocess.Popen(
+        [sys.executable, "-m", "session_viewer_backend.phone"],
+        env={
+            **{k: v for k, v in os.environ.items() if not k.startswith("LCS_")},
+            "HOME": str(tmp_path),
+            "PATH": f"{folder}:{os.environ['PATH']}",
+            "VIEWER_PHONE_RELAY": stand_in.url,
+            "VIEWER_PHONE_STATE": str(state),
+        },
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 20
+        while not (state.exists() and state.read_text().startswith("serving")):
+            assert listener.poll() is None, listener.stderr.read()
+            assert time.monotonic() < deadline, "the listener never served"
+            time.sleep(0.05)
+        assert state.read_text() == f"serving {listener.pid}\n"
+        assert stand_in.lines(f"session={SESSION} side=mac connected") == 1
+        listener.terminate()
+        _, stderr = listener.communicate(timeout=10)
+    finally:
+        listener.kill()
+    assert listener.returncode == 0
+    assert state.read_text() == "not serving: stopped\n"
+    assert "Serving: the relay opened the session." in stderr
+    assert stand_in.secret not in stderr
 
 
 # The relay address.

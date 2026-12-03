@@ -170,7 +170,8 @@ class Link:
                 elif kind == "request":
                     self.dropped(f"a request: {IN_FLIGHT} are in flight")
                 elif frame is None:
-                    self.dropped("a binary frame" if isinstance(message, bytes) else "a frame that is no JSON object")
+                    binary = isinstance(message, bytes)
+                    self.dropped("a binary frame" if binary else "a frame that is no JSON object")
                 elif kind not in ("opened", "relay"):
                     self.dropped("a frame of an unknown type")
         finally:

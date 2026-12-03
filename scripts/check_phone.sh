@@ -4,7 +4,8 @@
 # still the listener. The state file alone proves nothing: a killed listener leaves `serving`
 # behind (docs/phone-api.md, N1). Otherwise say why and exit 1. `just health` and `just up` run it
 # after the viewer's own check; with `wait`, it first waits up to 40 seconds while the listener is
-# starting (its first dial and the relay's answer take at most 10 seconds each).
+# starting: its first state comes within 30 (the keychain read's 10-second timeout, then 10 for the
+# relay to accept the link and 10 for it to open the session).
 set -eu -o pipefail
 [[ -n ${VIEWER_PHONE_RELAY:-} ]] || exit 0
 fail() {

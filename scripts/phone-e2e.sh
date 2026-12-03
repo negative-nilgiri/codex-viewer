@@ -38,8 +38,9 @@ start_relay() {
     relay=$!
     sleep 1
 }
-# Up to 30 seconds: the link's longest wait between tries (10 s) and the relay's answer (10 s).
-state_says() { for _ in $(seq 60); do grep -q "^$1" "$state" 2>/dev/null && return 0; sleep 0.5; done; return 1; }
+# Up to 40 seconds: the next state comes within 30 (the link's longest wait between tries, 10 s,
+# then 10 for the relay to accept the link and 10 for it to open the session).
+state_says() { for _ in $(seq 80); do grep -q "^$1" "$state" 2>/dev/null && return 0; sleep 0.5; done; return 1; }
 viewer_up() { curl --fail --silent --output /dev/null "http://127.0.0.1:$VIEWER_PORT/api/health"; }
 cleanup() {
     [[ -z $relay ]] || kill "$relay" 2>/dev/null
