@@ -34,18 +34,25 @@ def read_mac_secret(home):
     second listener on this Mac refuses to start (SHE-1277): keep the descriptor for the process's
     life, and the lock goes with it, even on SIGKILL."""
     path = home / RELATIVE
+    # The folder is opened, then checked and used through the same descriptor: it cannot be
+    # swapped between the check and the file's open.
     try:
-        folder = os.lstat(path.parent)
-    except FileNotFoundError:
-        raise SecretError(f"there is no {SHOWN}: run just phone-relay-secret.") from None
-    if not private(folder, stat.S_ISDIR, 0o700):
-        raise SecretError(f"{path.parent} must be your folder, with mode 700.")
-    try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        folder = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except FileNotFoundError:
         raise SecretError(f"there is no {SHOWN}: run just phone-relay-secret.") from None
     except OSError:
-        raise SecretError(f"{SHOWN} cannot be opened: it must be your file.") from None
+        raise SecretError(f"{path.parent} must be your folder, with mode 700.") from None
+    try:
+        if not private(os.fstat(folder), stat.S_ISDIR, 0o700):
+            raise SecretError(f"{path.parent} must be your folder, with mode 700.")
+        try:
+            descriptor = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=folder)
+        except FileNotFoundError:
+            raise SecretError(f"there is no {SHOWN}: run just phone-relay-secret.") from None
+        except OSError:
+            raise SecretError(f"{SHOWN} cannot be opened: it must be your file.") from None
+    finally:
+        os.close(folder)
     try:
         if not private(os.fstat(descriptor), stat.S_ISREG, 0o600):
             raise SecretError(f"{SHOWN} must be your file, with mode 600.")

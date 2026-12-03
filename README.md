@@ -190,6 +190,8 @@ Validation and utilities:
 
 ```bash
 just check       # the gate: frontend dependencies when missing, then just test
+                 # (the phone listener's link tests need PHONE_RELAY_BINARY, a built phone-relay;
+                 # without it they skip, and the manager runs them before a ready report)
 just test
 just test-backend
 just test-frontend
@@ -744,7 +746,9 @@ POST /phone/v1/send       a message for a project's CoS, through hive cos send (
   A request signed before the listener started is refused, so a restart
   cannot be used to replay one.
 - After a drop it reopens the same session with the same token, waiting 0.5,
-  1, 2, 5, then 10 seconds between tries, so the app needs no new pairing.
+  1, 2, 5, then 10 seconds between tries, so the app needs no new pairing. The
+  waits start over only after a link stayed open 30 seconds (the relay's read
+  deadline), so a relay that opens then closes is not redialed every 0.5 s.
 - `scripts/run_viewer.sh` starts it only when `VIEWER_PHONE_RELAY` is set in
   `.env`: `wss://` and the relay's host name, with an optional `:port`
   (`ws://127.0.0.1` only for tests against a local relay). Its exit never

@@ -37,6 +37,9 @@ RELAY = re.compile(r"(?:wss://[A-Za-z0-9.-]+|ws://127\.0\.0\.1)(?::([0-9]{1,5}))
 IN_FLIGHT = 16
 # Marchu's Mac waits these seconds before each reconnect in a row (relay-link.ts:12).
 WAITS = (0.5, 1, 2, 5, 10)
+# The waits start over only after a link stayed open this long: the relay closes a side it read
+# nothing from for 30 s (pump.rs READ_WAIT), so a link that outlived that answered its pings.
+STEADY_SECONDS = 30
 # The relay waits as long for the open frame (conn.rs OPEN_WAIT); the same for its answer.
 OPEN_SECONDS = 10
 CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -74,10 +77,10 @@ def write_state(path, text):
 
 
 def parsed(message):
-    """The frame's JSON object, or None."""
+    """The frame's JSON object, or None. Deep nesting raises RecursionError, not ValueError."""
     try:
         frame = json.loads(message)
-    except ValueError:
+    except ValueError, RecursionError:
         return None
     return frame if isinstance(frame, dict) else None
 
@@ -92,21 +95,23 @@ class Link:
         self.log_dropped = OncePerMinute()
 
     async def run(self):
-        """Dials for ever, with growing waits between tries; the waits start over once a link opens."""
+        """Dials for ever, with growing waits between tries; the waits start over once a link
+        stayed open STEADY_SECONDS, so a relay that opens then closes is not redialed every 0.5 s."""
         tries, last = 0, None
         while True:
-            opened, why = await self.once()
+            lasted, why = await self.once()
             write_state(self.state, f"not serving: {why}")
-            tries = 0 if opened else tries
-            if opened or why != last:
+            tries = 0 if lasted is not None and lasted >= STEADY_SECONDS else tries
+            if lasted is not None or why != last:
                 logger.warning("Not serving: %s Dialing again until it opens.", why)
             last = why
             await asyncio.sleep(WAITS[min(tries, len(WAITS) - 1)])
             tries += 1
 
     async def once(self):
-        """One link, from the dial to its end: (whether it opened, why it ended)."""
-        opened = False
+        """One link, from the dial to its end: (the seconds it stayed open, or None when it never
+        opened; why it ended)."""
+        opened = None
         try:
             async with connect(
                 self.address,
@@ -121,37 +126,45 @@ class Link:
                 async with asyncio.timeout(OPEN_SECONDS):
                     while (parsed(await socket.recv()) or {}).get("type") != "opened":
                         pass
-                opened = True
+                opened = time.monotonic()
                 write_state(self.state, f"serving {os.getpid()}")
                 logger.info("Serving: the relay opened the session.")
                 await self.serve(socket)
         except InvalidStatus as refusal:
-            status = refusal.response.status_code
-            return opened, REFUSED.get(status, f"the relay answered HTTP {status}.")
+            why = REFUSED.get(
+                refusal.response.status_code,
+                f"the relay answered HTTP {refusal.response.status_code}.",
+            )
         except ConnectionClosed as closed:
             # Only the current link is ever read, so a 4000 here is never from a link already left.
             if closed.rcvd and closed.rcvd.code == 4000:
                 logger.warning(
                     "The relay replaced this Mac (close code 4000): another holder of the Mac secret opened the session."
                 )
-                return opened, "another holder of the Mac secret took the session."
-            return opened, "the link to the relay closed."
+                why = "another holder of the Mac secret took the session."
+            else:
+                why = "the link to the relay closed."
         except TimeoutError:
-            return opened, "the relay did not answer in time."
+            why = "the relay did not answer in time."
         except (OSError, WebSocketException):
-            return opened, "the relay is unreachable."
-        return opened, "the link to the relay closed."
+            why = "the relay is unreachable."
+        else:
+            why = "the link to the relay closed."
+        return (None if opened is None else time.monotonic() - opened), why
 
     async def serve(self, socket):
         """Reads frames until the link drops. Each request runs as its own task, at most IN_FLIGHT
-        at once; one writer sends the answers. Requests still in flight then go unanswered."""
-        answers = asyncio.Queue()
+        at once; one writer sends the answers. Requests still in flight then go unanswered.
+        The answers wait in a queue as long as IN_FLIGHT: under a relay that reads slowly, the
+        tasks wait to queue theirs and hold their slots, so new requests are dropped instead of
+        piling up answers."""
+        answers = asyncio.Queue(IN_FLIGHT)
         tasks = set()
 
         async def answer(frame):
             response = await self.app.answer(frame)
             if response is not None:
-                answers.put_nowait(response)
+                await answers.put(response)
 
         async def write():
             while True:
@@ -227,9 +240,16 @@ def main():
     try:
         asyncio.run(run())
     except asyncio.CancelledError, KeyboardInterrupt:
-        pass
-    finally:
         write_state(state, "not serving: stopped")
+        return 0
+    except Exception as failure:
+        # The type only: an exception's text may hold what a frame carried.
+        logger.exception("The phone listener crashed")
+        write_state(
+            state,
+            f"not serving: the listener crashed ({type(failure).__name__}); its log says why.",
+        )
+        return 1
     return 0
 
 

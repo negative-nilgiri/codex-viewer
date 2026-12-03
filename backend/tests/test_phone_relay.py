@@ -410,6 +410,127 @@ def test_the_process_reads_its_secret_file_dials_and_stops_on_term(stand_in, tmp
     assert stand_in.secret not in stderr
 
 
+def test_a_deeply_nested_frame_is_dropped_and_the_listener_keeps_serving(stand_in, tmp_path, caplog):
+    """B1: json.loads raises RecursionError, not ValueError, on deep nesting; anything on the
+    relay's path could send one and stop the listener before any signature check."""
+    nested = "[" * 200_000
+    with pytest.raises(RecursionError):
+        json.loads(nested)
+    assert relay.parsed(nested) is None
+    assert relay.parsed('{"a":' * 200_000) is None
+
+    async def scenario():
+        task = asyncio.create_task(link_to(stand_in, tmp_path).run())
+        await state_says(tmp_path, "serving")
+        async with phone(stand_in) as socket:
+            await socket.send(nested)
+            response, _, _ = await ask(socket)
+        assert not task.done()
+        await stopped(task)
+        return response
+
+    assert asyncio.run(scenario())["status"] == 200
+    assert "Dropped a frame that is no JSON object" in caplog.text
+    assert stand_in.lines(f"session={SESSION} side=mac connected") == 1
+
+
+def test_a_crash_is_told_apart_from_a_stop_in_the_state_file(tmp_path, monkeypatch):
+    secret_file(tmp_path)
+    monkeypatch.setattr(relay, "read_app_key", lambda: APP_KEY)
+
+    async def crash(self):
+        raise RuntimeError("text a frame carried")
+
+    monkeypatch.setattr(relay.Link, "run", crash)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("VIEWER_PHONE_RELAY", "wss://relay.example.net")
+    monkeypatch.setenv("VIEWER_PHONE_STATE", str(tmp_path / "run" / "phone.state"))
+    assert relay.main() == 1
+    assert (tmp_path / "run" / "phone.state").read_text() == (
+        "not serving: the listener crashed (RuntimeError); its log says why.\n"
+    )
+
+
+class StalledRelay:
+    """A relay that forwards request frames as fast as they are read and never takes an answer:
+    each send waits for ever, as on a socket whose reader stopped."""
+
+    def __init__(self, frames):
+        self.frames = frames
+
+    async def recv(self):
+        if not self.frames:
+            await asyncio.Future()
+        await asyncio.sleep(0)
+        return self.frames.pop()
+
+    async def send(self, message, text=None):
+        await asyncio.Future()
+
+
+def test_answers_never_pile_up_under_a_relay_that_reads_slowly(tmp_path, caplog):
+    """Security S1: a relay that floods requests and stops reading the answers. The answers wait
+    in a queue of IN_FLIGHT; the tasks then hold their slots, and new requests are dropped."""
+    frames = [
+        json.dumps(request_frame("GET", OVERVIEW, signing_key=bytes(32))[0])
+        for _ in range(1000)
+    ]
+    answered = []
+    app = PhoneApp(wire.Keys.from_app_key(APP_KEY), FakeSources(), 0)
+    real = app.answer
+
+    async def counted(frame):
+        response = await real(frame)
+        answered.append(len(response))
+        return response
+
+    app.answer = counted
+    link = relay.Link(app, "ws://127.0.0.1:1/v1/mac", "s", SESSION, TOKEN, Path("unused"))
+
+    async def scenario():
+        relay_socket = StalledRelay(frames)
+        task = asyncio.create_task(link.serve(relay_socket))
+        while relay_socket.frames:
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.2)
+        await stopped(task)
+
+    asyncio.run(scenario())
+    # One answer taken by the writer, IN_FLIGHT waiting in the queue, IN_FLIGHT tasks waiting
+    # to queue theirs; every other request was dropped.
+    assert len(answered) == 2 * relay.IN_FLIGHT + 1
+    assert "Dropped a request: 16 are in flight" in caplog.text
+
+
+def test_the_reconnect_waits_grow_and_start_over_only_after_a_steady_link(monkeypatch):
+    """0.5, 1, 2, 5, then 10 s (relay-link.ts:12); a link that stayed open STEADY_SECONDS starts
+    them over, one that opened and closed at once does not (security m2)."""
+    steady = relay.STEADY_SECONDS
+    results = iter(
+        [(None, "the relay is unreachable.")] * 6
+        + [(steady, "the link to the relay closed.")]
+        + [(None, "the relay is unreachable.")] * 2
+        + [(steady - 1, "the link to the relay closed.")] * 3
+    )
+    waits = []
+
+    async def once(self):
+        return next(results)
+
+    async def sleep(seconds):
+        waits.append(seconds)
+        if len(waits) == 12:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(relay.Link, "once", once)
+    monkeypatch.setattr(relay.asyncio, "sleep", sleep)
+    link = relay.Link(None, "ws://127.0.0.1:1/v1/mac", "s", SESSION, TOKEN, Path("unused"))
+    monkeypatch.setattr(relay, "write_state", lambda path, text: None)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(link.run())
+    assert waits == [0.5, 1, 2, 5, 10, 10, 0.5, 1, 2, 5, 10, 10]
+
+
 # The relay address.
 
 

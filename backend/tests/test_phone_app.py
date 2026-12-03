@@ -918,3 +918,21 @@ def test_a_logged_field_is_quoted_and_cut(phone, caplog):
     line = next(r.getMessage() for r in caplog.records if "ms" in r.getMessage())
     assert "\n" not in line
     assert len(line) < 300
+
+
+def test_refusals_before_the_limits_are_logged_at_most_once_a_minute_each(phone, caplog):
+    """Security m1: they are not counted by the rate limits, so each one may not write a line."""
+    listener, *_ = phone
+    caplog.set_level("INFO")
+    for _ in range(5):
+        call(listener, "GET", "/phone/v1/overview", signing_key=bytes(32))
+        call(listener, "GET", "/phone/v1/overview", time=NOW + 61)
+    response, _ = call(listener, "GET", "/phone/v1/overview")
+    assert response["status"] == 200
+    lines = [r.getMessage() for r in caplog.records if "ms" in r.getMessage() or "minute" in r.getMessage()]
+    assert lines == [
+        "'GET' '/phone/v1/overview' 401 signature_invalid (logged at most once a minute)",
+        "'GET' '/phone/v1/overview' 401 time_skew (logged at most once a minute)",
+        lines[-1],
+    ]
+    assert " 200 " in lines[-1]

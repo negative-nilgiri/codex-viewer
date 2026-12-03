@@ -23,8 +23,10 @@ if [[ ! -x ${PHONE_RELAY_BINARY:-} ]]; then
     echo "Set PHONE_RELAY_BINARY to a built phone-relay (cargo build --release in its folder)." >&2
     exit 2
 fi
-before=$(pgrep -f 'scripts/[r]un_viewer.sh|session_viewer_backend[.]phone' | sort)
-live=$(pgrep -f 'session_viewer_backend[.]phone' | tr '\n' ' ')
+# The listener's module alone, never session_viewer_backend.phone.key (an open just phone-key).
+listener_pattern='session_viewer_backend[.]phone( |$)'
+before=$(pgrep -f "scripts/[r]un_viewer.sh|$listener_pattern" | sort)
+live=$(pgrep -f "$listener_pattern" | tr '\n' ' ')
 dir=$(mktemp -d /tmp/phone-e2e.XXXXXX)
 chmod 700 "$dir"
 export VIEWER_RUN_DIR=$dir VIEWER_PORT=41890 VIEWER_API_PORT=41889

@@ -34,6 +34,8 @@ THREAD_LIMIT = 200
 MAX_AFTER = 999_999_999_999_999_999
 OVERVIEW, THREAD, SEND = "/phone/v1/overview", "/phone/v1/thread", "/phone/v1/send"
 ROUTES = {("GET", OVERVIEW), ("POST", THREAD), ("POST", SEND)}
+# Refusals the rate limits never count: anything on the relay's path can send them in bulk.
+UNCOUNTED = {"signature_missing", "signature_invalid", "time_skew", "nonce_reused", "too_large"}
 
 DETAILS = {
     "bad_request": "A value in the request is malformed.",
@@ -124,14 +126,20 @@ class PhoneApp:
             logger.exception("The listener failed on %.12r %.200r", method, target)
             status, payload = 500, error("internal_error")
         response = self.framed(status, payload, nonce)
+        code = payload.get("error")
         # %r with a precision: the fields come unchecked from the relay, so each is quoted and cut.
-        logger.info(
-            "%.12r %.200r %s %.0f ms",
-            method,
-            target,
-            status,
-            (time.monotonic() - started) * 1000,
-        )
+        if code not in UNCOUNTED:
+            logger.info(
+                "%.12r %.200r %s %.0f ms",
+                method,
+                target,
+                status,
+                (time.monotonic() - started) * 1000,
+            )
+        elif self.log_dropped(code):
+            logger.info(
+                "%.12r %.200r %s %s (logged at most once a minute)", method, target, status, code
+            )
         return response
 
     async def checked(self, frame, nonce):
@@ -179,7 +187,7 @@ class PhoneApp:
         )
         try:
             plaintext = json.loads(opened) if opened is not None else None
-        except ValueError:
+        except ValueError, RecursionError:
             plaintext = None
         if not isinstance(plaintext, dict):
             raise Refused(400, "seal_invalid")

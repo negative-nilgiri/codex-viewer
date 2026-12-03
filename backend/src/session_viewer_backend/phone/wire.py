@@ -95,7 +95,7 @@ def open_envelope(keys: Keys, body: bytes, aad: bytes) -> bytes | None:
     """The plaintext (still padded) of a body that is exactly {"sealed": "..."} and opens, else None."""
     try:
         envelope = json.loads(body)
-    except ValueError:
+    except ValueError, RecursionError:
         return None
     if not isinstance(envelope, dict) or list(envelope) != ["sealed"]:
         return None
