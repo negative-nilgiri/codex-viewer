@@ -44,7 +44,7 @@ and F2954)
   for CoS tells. Nothing changes in what the app sends.
   - A listener bug answers a sealed and signed 500 `internal_error`, never an unsigned page.
   - A CoS tell stays on the owner's list until a later row of its thread settles it
-    (`hive cop settle`, SHE-1142, F2342), no longer until the owner next writes. A settle row is
+    (`hive cos settle`, SHE-1142, F2342), no longer until the owner next writes. A settle row is
     never an item itself.
   - A known limit, stated: anything at the phone's address, without the app key, can deny the
     app service by holding or reopening stalled requests (F2457). It reads and sends nothing.
@@ -125,7 +125,7 @@ and F2954)
   - The lcs GraphQL call is pinned down: the endpoint and auth, paging, `identifier`, and
     sub-issues through `issues(filter: {parent: …})`.
 - **v0.2** (2026-11-26): the owner's list follows the owner's direction and SHE-1127 D2. It
-  holds CoS tells (`hive cop tell`), lcs items whose decider is the owner, and sessions waiting
+  holds CoS tells (`hive cos tell`), lcs items whose decider is the owner, and sessions waiting
   on a permission prompt. Owner-room posts are never items; they are news (the report line).
   In `needs[]`, `kind` is now `cos`, `decision`, `question` or `permission`; `blocker` and the
   `basis` field are gone, and so are the `room:` ids. The thread section names CoS tells. Q1's
