@@ -5,6 +5,7 @@ argument, a file or a log.
 Run `python -m session_viewer_backend.phone.key` in a plain terminal, never through an agent.
 """
 
+import json
 import logging
 import os
 import secrets
@@ -44,14 +45,14 @@ def read_app_key():
     return key
 
 
-def refusal():
+def refusal(command="just phone-key"):
     """Why this command must not run here, or None (security review S5)."""
     if os.environ.get("CLAUDECODE"):
-        return "just phone-key refuses to run inside Claude Code: run it in a plain terminal, never through an agent."
+        return f"{command} refuses to run inside Claude Code: run it in a plain terminal, never through an agent."
     if os.environ.get("HIVE_RUN_ID"):
-        return "just phone-key refuses to run inside a hive run: run it in a plain terminal, never through an agent."
+        return f"{command} refuses to run inside a hive run: run it in a plain terminal, never through an agent."
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        return "just phone-key shows the key only on a terminal: run it in a plain terminal, never through an agent."
+        return f"{command} runs only on a terminal: run it in a plain terminal, never through an agent."
     return None
 
 
@@ -59,6 +60,23 @@ def main():
     reason = refusal()
     if reason:
         print(reason, file=sys.stderr)
+        return 1
+    from .relay import relay_address  # here: relay.py imports this module
+
+    relay = os.environ.get("VIEWER_PHONE_RELAY", "")
+    try:
+        relay_address(relay)
+    except ValueError as failure:
+        print(
+            f"The pairing code needs the relay: {failure} Set it in .env, then run just phone-key again.",
+            file=sys.stderr,
+        )
+        return 1
+    if not shutil.which("qrencode"):
+        print(
+            "The pairing code needs qrencode (brew install qrencode); no key was made.",
+            file=sys.stderr,
+        )
         return 1
     key = b64(secrets.token_bytes(32))
     while key.startswith("-"):
@@ -77,11 +95,12 @@ def main():
         )
         return 1
     print(
-        "The app key, shown once. Enter it in the app's settings, then keep it nowhere else:\n"
+        "The app key and its pairing code, shown once. Scan the code with the app, then keep the key nowhere else:\n"
     )
     print(f"    {key}\n", flush=True)
-    if shutil.which("qrencode"):
-        subprocess.run(["qrencode", "-t", "ANSIUTF8"], input=key.encode())
+    # The pairing code: exactly the relay URL and the key (docs/phone-api.md, "Pairing").
+    pairing = json.dumps({"relay": relay, "key": key}, separators=(",", ":"))
+    subprocess.run(["qrencode", "-t", "ANSIUTF8"], input=pairing.encode())
     print(
         "It is in the login keychain as",
         SERVICE + ". Restart the viewer (just restart) for the listener to use it.",
@@ -89,7 +108,7 @@ def main():
     interrupted = False
     try:
         input(
-            "Press Enter once the key is in the app, to clear the screen and the scrollback: "
+            "Press Enter once the app has the key, to clear the screen and the scrollback: "
         )
     except KeyboardInterrupt, EOFError:
         # Ctrl-C or Ctrl-D: the key must not stay on screen either (F2440).

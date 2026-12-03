@@ -1,29 +1,14 @@
 #!/usr/bin/env bash
-# Exit 0 when the phone listener is not configured (saying which variables are missing when only
-# some are set), or when it serves: the PID in VIEWER_PHONE_STATE
-# is alive, and lsof shows that PID, and nothing else, listening on VIEWER_PHONE_PORT, on exactly
-# the Mac's two tailnet addresses. The state file alone proves nothing: a killed listener leaves
-# `serving` behind (docs/phone-api.md, N1). Otherwise say why, list what listens on the port, and
-# exit 1. `just health` and `just up` run it after the viewer's own check; with `wait`, it first waits up
-# to 40 seconds while the listener is starting (its binds retry for 30).
+# Exit 0 when the phone listener is not configured (VIEWER_PHONE_RELAY unset), or when it serves: its
+# state file, in a folder of yours with mode 0700, says `serving` with a PID that is alive and is
+# still the listener. The state file alone proves nothing: a killed listener leaves `serving`
+# behind (docs/phone-api.md, N1). Otherwise say why and exit 1. `just health` and `just up` run it
+# after the viewer's own check; with `wait`, it first waits up to 40 seconds while the listener is
+# starting (its first dial and the relay's answer take at most 10 seconds each).
 set -eu -o pipefail
-missing=()
-for name in VIEWER_PHONE_BIND VIEWER_PHONE_BIND6 VIEWER_PHONE_PEER VIEWER_PHONE_PEER6; do
-    [[ -n ${!name:-} ]] || missing+=("$name")
-done
-if (( ${#missing[@]} == 4 )); then
-    exit 0
-fi
-if (( ${#missing[@]} > 0 )); then
-    # Some set, some not: run_viewer.sh starts no listener. Say which, by name only, never a value.
-    echo "The phone listener is not configured, so it does not run: ${missing[*]} not set."
-    exit 0
-fi
-port=$VIEWER_PHONE_PORT
+[[ -n ${VIEWER_PHONE_RELAY:-} ]] || exit 0
 fail() {
     echo "The phone listener is not serving: $1" >&2
-    echo "Another program may hold port $port. Listening there:" >&2
-    lsof -nP -iTCP:"$port" -sTCP:LISTEN >&2 || echo "nothing that lsof can see" >&2
     exit 1
 }
 if [[ ${1:-} == wait ]]; then
@@ -43,12 +28,6 @@ if [[ $word != serving || ! $pid =~ ^[0-9]+$ ]]; then
     fail "its state file says '$(head -n 1 "$VIEWER_PHONE_STATE")'."
 fi
 kill -0 "$pid" 2>/dev/null || fail "its process $pid is gone."
-expected=$(printf '%s\n' "$pid $VIEWER_PHONE_BIND:$port" "$pid [$VIEWER_PHONE_BIND6]:$port" | sort)
-listening=$(lsof -nP -iTCP:"$port" -sTCP:LISTEN -F pn 2>/dev/null \
-    | awk '/^p/ { pid = substr($0, 2) } /^n/ { print pid, substr($0, 2) }' | sort -u || true)
-if [[ $listening != "$expected" ]]; then
-    fail "process $pid is not alone listening on $VIEWER_PHONE_BIND and [$VIEWER_PHONE_BIND6] at port $port."
-fi
 # A PID reused after a crash or a reboot is not the listener.
 [[ $(ps -o command= -p "$pid" 2>/dev/null) == *session_viewer_backend.phone* ]] \
     || fail "process $pid is not the phone listener."

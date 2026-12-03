@@ -1,5 +1,5 @@
 import sys
 
-from .server import main
+from .relay import main
 
 sys.exit(main())

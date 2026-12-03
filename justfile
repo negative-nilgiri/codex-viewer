@@ -19,9 +19,8 @@ export VIEWER_DECK := env_var_or_default("VIEWER_DECK", home_directory() / ".car
 # Absolute, because recipes and scripts share it. Empty counts as unset: absolute_path("") would make the
 # checkout itself the run folder.
 export VIEWER_RUN_DIR := absolute_path(if env_var_or_default("VIEWER_RUN_DIR", "") == "" { home_directory() / ".hive/viewer" } else { env_var("VIEWER_RUN_DIR") })
-# The iPhone app's listener (docs/phone-api.md): its port on the Mac's two tailnet addresses, which .env sets
-# (VIEWER_PHONE_BIND, VIEWER_PHONE_BIND6, VIEWER_PHONE_PEER, VIEWER_PHONE_PEER6; it runs only when all are set).
-export VIEWER_PHONE_PORT := env_var_or_default("VIEWER_PHONE_PORT", "41732")
+# The iPhone app's listener (docs/phone-api.md) dials the relay that .env names in VIEWER_PHONE_RELAY, and runs
+# only when it is set. It listens on no port.
 export VIEWER_PHONE_STATE := VIEWER_RUN_DIR / "phone.state"
 export VIEWER_HIVE := env_var_or_default("VIEWER_HIVE", home_directory() / ".cargo/bin/hive")
 export VIEWER_CLAUDE := env_var_or_default("VIEWER_CLAUDE", home_directory() / ".local/bin/claude")
@@ -62,6 +61,10 @@ setup:
 phone-key:
     @uv run --project backend --frozen python -m session_viewer_backend.phone.key
 
+# Write the Mac secret for the relay to ~/.config/phone-relay/mac-secret from a prompt with no echo. In a plain terminal only, never through an agent.
+phone-relay-secret:
+    @uv run --project backend --frozen python -m session_viewer_backend.phone.secret
+
 # Build the frontend into frontend/dist.
 build:
     @npm --prefix frontend run build
@@ -81,7 +84,7 @@ up: setup
     if pid=$(scripts/viewer_pid.sh); then
         if healthy; then
             echo "The viewer is already running. Use just restart to rebuild and restart it."
-            scripts/check_phone.sh || { echo "The phone listener isn't serving; the viewer keeps running. Free the port, then just restart." >&2; exit 1; }
+            scripts/check_phone.sh || { echo "The phone listener isn't serving; the viewer keeps running. Its state says why; then just restart." >&2; exit 1; }
             exit 0
         fi
         echo "This viewer's run_viewer.sh (PID $pid) runs but isn't answering on port $VIEWER_PORT. Stop it with just down before starting." >&2
@@ -103,7 +106,7 @@ up: setup
     if kill -0 "$pid" 2>/dev/null && healthy; then
         echo "The viewer is up on http://127.0.0.1:$VIEWER_PORT"
         if ! scripts/check_phone.sh wait; then
-            echo "The phone listener isn't serving; the viewer keeps running. Free the port, then just restart." >&2
+            echo "The phone listener isn't serving; the viewer keeps running. Its state says why; then just restart." >&2
             exit 1
         fi
         exit 0
@@ -155,7 +158,7 @@ tailscale-serve: viewer-health
 # Check that this instance's viewer runs and answers on its port, then its phone listener.
 [no-exit-message]
 health: viewer-health
-    @scripts/check_phone.sh || { echo "The phone listener isn't serving; the viewer keeps running. Free the port, then just restart." >&2; exit 1; }
+    @scripts/check_phone.sh || { echo "The phone listener isn't serving; the viewer keeps running. Its state says why; then just restart." >&2; exit 1; }
 
 alias status := health
 

@@ -49,9 +49,9 @@ api=$!
 (cd frontend && exec node_modules/.bin/vite preview \
     --host 127.0.0.1 --port "$VIEWER_PORT" --strictPort) &
 web=$!
-# The iPhone app's listener (docs/phone-api.md), only once its addresses are in .env. Its exit never
+# The iPhone app's listener (docs/phone-api.md), only once its relay is in .env. Its exit never
 # stops the viewer: the loop below does not watch it. The viewer's exit stops it, through the trap.
-if [[ -n ${VIEWER_PHONE_BIND:-} && -n ${VIEWER_PHONE_BIND6:-} && -n ${VIEWER_PHONE_PEER:-} && -n ${VIEWER_PHONE_PEER6:-} ]]; then
+if [[ -n ${VIEWER_PHONE_RELAY:-} ]]; then
     scripts/run_phone.sh &
     phone=$!
 fi

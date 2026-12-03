@@ -30,8 +30,8 @@ class Keys:
         )
 
 
-def derive(app_key, info):
-    return HKDF(hashes.SHA256(), 32, b"", info).derive(app_key)
+def derive(app_key, info, length=32):
+    return HKDF(hashes.SHA256(), length, b"", info).derive(app_key)
 
 
 def b64(data: bytes) -> str:

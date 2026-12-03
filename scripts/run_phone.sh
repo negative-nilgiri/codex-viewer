@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Run the phone listener (docs/phone-api.md) for run_viewer.sh, apart from the viewer's servers:
-# its exit never stops them. An exit nobody asked for (a bind that gave up, a crash, a kill) leaves
-# VIEWER_PHONE_STATE saying `not serving` and sends the owner a macOS notification. Nothing
-# restarts it: each restart is a window for a squatter. run_viewer.sh's exit trap stops it with TERM.
+# its exit never stops them. An exit nobody asked for (a refused start, a crash, a kill) leaves
+# VIEWER_PHONE_STATE saying `not serving` and sends the owner a macOS notification. Its link to the
+# relay reconnects by itself, but nothing restarts the process: just health fails until the owner
+# does. Only one listener runs on the Mac: it holds a lock on the Mac secret's file, so a second one,
+# from another run folder too, refuses to start. run_viewer.sh's exit trap stops it with TERM.
 set -u
 listener=
 stopping=

@@ -1,13 +1,12 @@
-"""The phone listener's ASGI app (docs/phone-api.md): the checks in the contract's order, the three
-routes, and every response signed and sealed when the contract says so.
+"""The phone listener's answers (docs/phone-api.md): for each request frame the relay forwards, the
+checks in the contract's order, the three routes, and the response frame, signed and sealed.
 
-One dispatcher rather than framework routes, so that nothing answers before the peer, Origin and
-signature checks, and no response leaves unsealed by accident.
+One dispatcher rather than framework routes, so that nothing answers before the signature check,
+and no response leaves unsealed by accident.
 """
 
 import asyncio
 import hmac
-import ipaddress
 import json
 import logging
 import math
@@ -21,7 +20,10 @@ from .sources import SourceError
 logger = logging.getLogger(__name__)
 
 MAX_BODY = 32 * 1024
-MAX_ENVELOPE = 6 * 1024 * 1024
+# The relay's frame limit (conn.rs:25), and the envelope cap that keeps a response frame under it:
+# 1,048,576 less the 137 bytes a response frame adds around its envelope (docs/phone-api.md, "Size").
+MAX_FRAME = 1 << 20
+MAX_ENVELOPE = 1_048_439
 MAX_TEXT_BYTES = 16 * 1024
 SKEW_SECONDS = 60
 NONCE_SECONDS = 120
@@ -36,27 +38,19 @@ ROUTES = {("GET", OVERVIEW), ("POST", THREAD), ("POST", SEND)}
 DETAILS = {
     "bad_request": "A value in the request is malformed.",
     "seal_invalid": "The request's sealed body could not be opened or read: check the app's sealing code.",
-    "signature_missing": "The request lacks a well-formed X-Phone-Time, X-Phone-Nonce or X-Phone-Signature header.",
+    "signature_missing": "The request lacks a well-formed time, nonce, signature or other field.",
     "signature_invalid": "The request's signature does not match: check the app key.",
     "time_skew": "The phone's clock is more than 60 seconds off the Mac's.",
-    "nonce_reused": "This request was already received: a new request needs a new nonce.",
-    "peer_refused": "This device may not use the listener.",
-    "origin_refused": "Requests from a web page are refused.",
+    "nonce_reused": "This request was already received, or was signed before the listener started: a new request needs a new nonce and time.",
     "not_found": "There is no such path.",
     "unknown_project": "There is no such project.",
     "no_cos": "This project has no CoS to read the message.",
     "too_large": "The request body is over 32 KiB.",
-    "not_json": "The request needs Content-Type: application/json.",
     "text_invalid": "The text must be 1 to 4000 characters and at most 16 KiB once trimmed, with no other field.",
     "rate_limited": "Too many requests: wait before trying again.",
     "source_failed": "A source on the Mac failed or timed out: try again later.",
-    "not_configured": "The app key is missing from the Mac's keychain: run just phone-key on the Mac.",
     "internal_error": "The listener failed on this request: its log on the Mac says why.",
 }
-
-
-class ClientLeft(Exception):
-    """The client closed its connection before its request had arrived: not a listener failure."""
 
 
 class Refused(Exception):
@@ -73,101 +67,80 @@ def rfc3339(seconds):
 
 
 class OncePerMinute:
-    """Whether to log a refusal of this peer now: at most once a minute per address."""
+    """Whether to log this kind of event now: at most once a minute per key."""
 
     def __init__(self, clock=time.monotonic):
         self.clock, self.last = clock, {}
 
-    def __call__(self, peer):
+    def __call__(self, key):
         now = self.clock()
-        if now - self.last.get(peer, -math.inf) < 60:
+        if now - self.last.get(key, -math.inf) < 60:
             return False
-        self.last = {p: t for p, t in self.last.items() if now - t < 60}
-        self.last[peer] = now
+        self.last = {k: t for k, t in self.last.items() if now - t < 60}
+        self.last[key] = now
         return True
 
 
-def pinned(address, peers):
+def utf8(value):
+    """The string's UTF-8 bytes, or None for a non-string or a lone surrogate (JSON's \\ud800
+    escape), which no UTF-8 can carry."""
     try:
-        return ipaddress.ip_address(address) in peers
-    except TypeError, ValueError:
-        return False
+        return value.encode() if isinstance(value, str) else None
+    except UnicodeEncodeError:
+        return None
 
 
 class PhoneApp:
-    def __init__(self, keys, peers, sources, clock=time.time):
-        """keys is None when the app key is missing from the keychain: every request gets 503."""
+    def __init__(self, keys, sources, start, clock=time.time):
+        """start: the process's start in whole Unix seconds; earlier requests are refused."""
         self.keys = keys
-        self.peers = frozenset(ipaddress.ip_address(peer) for peer in peers)
         self.sources = sources
+        self.start = start
         self.clock = clock
         self.nonces = {}
         self.requests = deque()
         self.sends = deque()
-        self.log_refusal = OncePerMinute()
-        self.log_departure = OncePerMinute()
+        self.log_dropped = OncePerMinute()
         self.overview_lock = asyncio.Lock()
         self.overview_cache = None
 
-    async def __call__(self, scope, receive, send):
-        if scope["type"] != "http":
-            return
-        started = time.monotonic()
-        status = await self.respond(scope, receive, send)
-        if status not in (403, None):
-            logger.info(
-                "%s %r %s %.0f ms",
-                scope["method"],
-                scope["path"][:200],
-                status,
-                (time.monotonic() - started) * 1000,
-            )
-
-    async def respond(self, scope, receive, send):
-        peer = (scope.get("client") or ("", 0))[0]
-        headers = {}
-        for name, value in scope["headers"]:
-            headers.setdefault(name.decode("latin-1"), []).append(
-                value.decode("latin-1")
-            )
-        if not pinned(peer, self.peers):
-            if self.log_refusal(peer):
+    async def answer(self, frame):
+        """The response frame's UTF-8 bytes for a request frame (a dict), or None for a frame
+        without a well-formed nonce: there is nothing to answer it with."""
+        nonce = frame.get("nonce")
+        if not isinstance(nonce, str) or len(nonce) != 22 or wire.unb64(nonce) is None:
+            if self.log_dropped("nonce"):
                 logger.warning(
-                    "403 peer_refused for %s (logged at most once a minute)", peer
-                )
-            return await plain(send, 403, error("peer_refused"))
-        if "origin" in headers:
-            return await plain(send, 403, error("origin_refused"))
-        if self.keys is None:
-            return await plain(send, 503, error("not_configured"))
-        nonce = one(headers, "x-phone-nonce")
-        if nonce is None or len(nonce) != 22 or wire.unb64(nonce) is None:
-            return await plain(send, 401, error("signature_missing"))
-        try:
-            status, payload = await self.checked(scope, receive, headers, nonce)
-        except Refused as refusal:
-            status, payload = refusal.status, error(refusal.code, **refusal.extra)
-        except ClientLeft:
-            # Nothing to answer. Repeated, it is one line a minute, not one traceback each.
-            if self.log_departure(peer):
-                logger.info(
-                    "A client left before its request had arrived (logged at most once a minute)"
+                    "Dropped a request frame without a well-formed nonce (logged at most once a minute)"
                 )
             return None
+        started = time.monotonic()
+        method, target = frame.get("method"), frame.get("target")
+        try:
+            status, payload = await self.checked(frame, nonce)
+        except Refused as refusal:
+            status, payload = refusal.status, error(refusal.code, **refusal.extra)
         except Exception:
-            logger.exception(
-                "The listener failed on %s %r", scope["method"], scope["path"][:200]
-            )
+            logger.exception("The listener failed on %.12r %.200r", method, target)
             status, payload = 500, error("internal_error")
-        return await self.sealed(send, status, payload, nonce)
+        response = self.framed(status, payload, nonce)
+        # %r with a precision: the fields come unchecked from the relay, so each is quoted and cut.
+        logger.info(
+            "%.12r %.200r %s %.0f ms",
+            method,
+            target,
+            status,
+            (time.monotonic() - started) * 1000,
+        )
+        return response
 
-    async def checked(self, scope, receive, headers, nonce):
+    async def checked(self, frame, nonce):
         """Everything after a well-formed nonce: (status, plaintext); a Refused for an error."""
-        method = scope["method"]
-        stamp = one(headers, "x-phone-time")
-        signature = wire.unb64(one(headers, "x-phone-signature"))
+        fields = [utf8(frame.get(name)) for name in ("method", "target", "time", "body")]
+        signature = wire.unb64(frame.get("signature"))
+        stamp = frame.get("time")
         if (
-            stamp is None
+            None in fields
             or not stamp.isascii()
             or not stamp.isdigit()
             or len(stamp) > 12
@@ -175,14 +148,12 @@ class PhoneApp:
             or len(signature) != 32
         ):
             raise Refused(401, "signature_missing")
+        method, target, body = frame["method"], frame["target"], fields[3]
         now = self.clock()
         if abs(now - int(stamp)) > SKEW_SECONDS:
             raise Refused(401, "time_skew", server_time=rfc3339(now))
-        body = await read_body(receive)
-        target = scope["raw_path"] + (
-            b"?" + scope["query_string"] if scope["query_string"] else b""
-        )
-        target = target.decode("latin-1")
+        if len(body) > MAX_BODY:
+            raise Refused(413, "too_large")
         expected = wire.sign(
             self.keys, wire.request_string(method, target, stamp, nonce, body)
         )
@@ -194,15 +165,15 @@ class PhoneApp:
         if nonce in self.nonces:
             raise Refused(401, "nonce_reused")
         self.nonces[nonce] = now
+        # The cache began empty at the start: another process may have taken anything older.
+        if int(stamp) < self.start:
+            raise Refused(401, "nonce_reused")
         route = (method, target) if (method, target) in ROUTES else None
         self.limit(now, route == ("POST", SEND))
         if route is None:
             raise Refused(404, "not_found")
         if method == "GET":
             return 200, await self.overview()
-        content_type = one(headers, "content-type") or ""
-        if content_type.split(";")[0].strip().lower() != "application/json":
-            raise Refused(415, "not_json")
         opened = wire.open_envelope(
             self.keys, body, wire.request_aad(method, target, stamp, nonce)
         )
@@ -291,25 +262,40 @@ class PhoneApp:
             "project": project,
         }
 
-    async def sealed(self, send, status, payload, nonce):
+    def framed(self, status, payload, nonce):
+        """The response frame. An answer over the envelope cap, or a frame over the relay's
+        limit, is replaced by a 502: the relay closes a Mac that sends a larger frame."""
         plaintext = wire.dumps(payload)
         if wire.envelope_size(len(plaintext)) > MAX_ENVELOPE:
             logger.error(
-                "A %s answer of %s bytes is over the envelope cap",
-                status,
-                len(plaintext),
+                "A %s answer of %s bytes is over the envelope cap", status, len(plaintext)
             )
             status, plaintext = 502, wire.dumps(error("source_failed"))
+        frame = self.frame(status, plaintext, nonce)
+        if len(frame) > MAX_FRAME:
+            logger.error(
+                "A %s response frame of %s bytes is over the relay's limit", status, len(frame)
+            )
+            frame = self.frame(502, wire.dumps(error("source_failed")), nonce)
+        return frame
+
+    def frame(self, status, plaintext, nonce):
         body = wire.seal(self.keys, plaintext, wire.response_aad(status, nonce))
-        signature = wire.sign_response(self.keys, status, nonce, body)
-        return await answer(
-            send, status, body, [(b"x-phone-signature", signature.encode())]
+        # Compact JSON in the framing table's order (docs/phone-api.md, "Framing").
+        return wire.dumps(
+            {
+                "type": "response",
+                "nonce": nonce,
+                "status": status,
+                "signature": wire.sign_response(self.keys, status, nonce, body),
+                "body": body.decode(),
+            }
         )
 
 
 def fit_thread(project, messages, truncated, keep_newest):
-    """The thread's plaintext, dropping messages from the far end until its envelope is at most
-    6 MiB: escaped control characters make a full thread larger than that (F2368)."""
+    """The thread's plaintext, dropping messages from the far end until its envelope is within
+    the cap: escaped control characters make a full thread larger than that (F2368)."""
     sizes = [len(wire.dumps(message)) + 1 for message in messages]
     room = len(wire.dumps({"project": project, "messages": [], "truncated": False}))
     total = room + sum(sizes)
@@ -326,39 +312,3 @@ async def source(function, *arguments):
     except SourceError as failure:
         logger.error("A source failed: %s", failure)
         raise Refused(502, "source_failed") from None
-
-
-def one(headers, name):
-    """The header's only value; None when it is missing or repeated."""
-    values = headers.get(name, [])
-    return values[0] if len(values) == 1 else None
-
-
-async def read_body(receive):
-    body = b""
-    while True:
-        message = await receive()
-        if message["type"] == "http.disconnect":
-            raise ClientLeft()
-        body += message.get("body", b"")
-        if len(body) > MAX_BODY:
-            raise Refused(413, "too_large")
-        if not message.get("more_body"):
-            return body
-
-
-async def plain(send, status, payload):
-    """An unsigned, unsealed answer: its body is a fixed error with no content (M2)."""
-    return await answer(send, status, wire.dumps(payload), [])
-
-
-async def answer(send, status, body, extra):
-    headers = [
-        (b"content-type", b"application/json; charset=utf-8"),
-        (b"cache-control", b"no-store"),
-        (b"content-length", str(len(body)).encode()),
-        *extra,
-    ]
-    await send({"type": "http.response.start", "status": status, "headers": headers})
-    await send({"type": "http.response.body", "body": body})
-    return status

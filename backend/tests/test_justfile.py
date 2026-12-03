@@ -21,7 +21,7 @@ def folder():
 
 def viewer_env(folder, **overrides):
     """The environment of a test viewer. Port 1: nothing listens there, so it never answers.
-    No VIEWER_PHONE_* is inherited (phone-e2e.sh exports them): with them, just health also checks
+    No VIEWER_PHONE_* is inherited (phone-e2e.sh exports one): with it, just health also checks
     a phone listener these tests never start (F2431)."""
     return {
         **{k: v for k, v in os.environ.items() if not k.startswith("VIEWER_PHONE_")},
@@ -81,15 +81,15 @@ def stub_checkout(tmp_path, **scripts):
 def test_the_phone_settings_of_the_environment_and_of_a_dotenv_never_reach_the_tests(
     folder, tmp_path, monkeypatch
 ):
-    """The real justfile in a stub checkout whose .env sets VIEWER_PHONE_*, run the way these tests
-    run just health, with VIEWER_PHONE_* exported too: the phone check sees none of them."""
+    """The real justfile in a stub checkout whose .env sets VIEWER_PHONE_RELAY, run the way these
+    tests run just health, with VIEWER_PHONE_RELAY exported too: the phone check sees neither."""
     checkout = stub_checkout(
         tmp_path,
         viewer_pid="echo 1",
-        check_phone='echo "phone: ${VIEWER_PHONE_BIND:-unset} ${VIEWER_PHONE_PEER6:-unset}"',
+        check_phone='echo "phone: ${VIEWER_PHONE_RELAY:-unset}"',
     )
-    (checkout / ".env").write_text("VIEWER_PHONE_BIND=100.101.0.1\nVIEWER_PHONE_PEER=100.101.0.2\n")
-    monkeypatch.setenv("VIEWER_PHONE_PEER6", "fd7a:115c:a1e0::2")
+    (checkout / ".env").write_text("VIEWER_PHONE_RELAY=wss://relay.example.net\n")
+    monkeypatch.setenv("VIEWER_PHONE_RELAY", "wss://other.example.net")
     server = healthy_server()
     env = viewer_env(folder, VIEWER_PORT=str(server.server_address[1]))
     try:
@@ -98,8 +98,8 @@ def test_the_phone_settings_of_the_environment_and_of_a_dotenv_never_reach_the_t
         unguarded = subprocess.run(
             ["just", "--justfile", str(checkout / "justfile"), "health"],
             cwd=checkout,
-            # viewer_env drops the caller's VIEWER_PHONE_*, so only the stub .env and this PEER6 count.
-            env={**env, "VIEWER_PHONE_PEER6": "fd7a:115c:a1e0::2"},
+            # viewer_env drops the caller's VIEWER_PHONE_*, so only the stub .env counts.
+            env=env,
             capture_output=True,
             text=True,
             timeout=30,
@@ -107,8 +107,8 @@ def test_the_phone_settings_of_the_environment_and_of_a_dotenv_never_reach_the_t
     finally:
         stop(server)
     assert result.returncode == 0, result.stderr
-    assert "phone: unset unset" in result.stdout
-    assert "phone: 100.101.0.1 fd7a:115c:a1e0::2" in unguarded.stdout
+    assert "phone: unset" in result.stdout
+    assert "phone: wss://relay.example.net" in unguarded.stdout
 
 
 def test_tailscale_serve_checks_the_viewer_not_the_phone_listener(folder, tmp_path):
@@ -207,7 +207,7 @@ def test_run_viewer_makes_its_run_folder_private_and_removes_its_pid_file_on_exi
     stub.chmod(0o755)
     run = folder / "run"
     env = viewer_env(
-        folder, PATH=f"{stub.parent}:{os.environ['PATH']}", VIEWER_PHONE_BIND=""
+        folder, PATH=f"{stub.parent}:{os.environ['PATH']}", VIEWER_PHONE_RELAY=""
     )
     run_viewer(env)
     assert run.stat().st_mode & 0o777 == 0o700
@@ -348,10 +348,7 @@ def stub_viewer(folder):
     env = viewer_env(
         folder,
         PATH=f"{bin_folder}:{os.environ['PATH']}",
-        VIEWER_PHONE_BIND="100.101.0.1",
-        VIEWER_PHONE_BIND6="fd7a:115c:a1e0::1",
-        VIEWER_PHONE_PEER="100.101.0.2",
-        VIEWER_PHONE_PEER6="fd7a:115c:a1e0::2",
+        VIEWER_PHONE_RELAY="wss://relay.example.net",
         VIEWER_PHONE_STATE=str(run / "phone.state"),
     )
     viewer = subprocess.Popen(

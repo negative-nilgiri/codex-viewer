@@ -15,10 +15,11 @@ from session_viewer_backend.phone import key as phone_key
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 GUARDS = ("CLAUDECODE", "HIVE_RUN_ID", "TMUX", "TMUX_PANE")
+RELAY = "wss://relay.example.net"
 
 
 def fake_bin(tmp_path, security_answer="", security_status=0):
-    """A folder with fake security and tmux that log their argv and stdin."""
+    """A folder with fake security, tmux and qrencode that log their argv and stdin."""
     folder = tmp_path / "bin"
     folder.mkdir()
     for name, body in (
@@ -27,6 +28,7 @@ def fake_bin(tmp_path, security_answer="", security_status=0):
             f"sys.stdout.write({security_answer!r}); sys.exit({security_status})",
         ),
         ("tmux", "pass"),
+        ("qrencode", "pass"),
     ):
         program = folder / name
         program.write_text(
@@ -52,7 +54,12 @@ def calls(tmp_path):
 
 def environment(folder, **extra):
     clean = {name: value for name, value in os.environ.items() if name not in GUARDS}
-    return {**clean, "PATH": f"{folder}:{clean['PATH']}", **extra}
+    return {
+        **clean,
+        "PATH": f"{folder}:{clean['PATH']}",
+        "VIEWER_PHONE_RELAY": RELAY,
+        **extra,
+    }
 
 
 def phone_key_command():
@@ -151,13 +158,19 @@ def test_phone_key_stores_the_key_shows_it_once_then_clears(tmp_path):
     assert output.index(phone_key.CLEAR_SCREEN_AND_SCROLLBACK.encode()) > output.index(
         b"Press Enter"
     )
-    security, tmux = calls(tmp_path)
+    security, qrencode, tmux = calls(tmp_path)
     assert security["program"] == "security"
     assert security["argv"] == ["-i"]
     assert (
         security["stdin"]
         == f"add-generic-password -U -s sessions-viewer.phone-app -a phone-app -w {key}\n"
     )
+    # The pairing code holds exactly the relay URL and the key (docs/phone-api.md, "Pairing").
+    assert qrencode == {
+        "program": "qrencode",
+        "argv": ["-t", "ANSIUTF8"],
+        "stdin": f'{{"relay":"{RELAY}","key":"{key}"}}',
+    }
     assert tmux == {
         "program": "tmux",
         "argv": ["clear-history", "-t", "%7"],
@@ -207,6 +220,7 @@ def test_phone_key_in_process_stores_shows_once_and_clears(
     for name in GUARDS:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("PATH", f"{folder}:{os.environ['PATH']}")
+    monkeypatch.setenv("VIEWER_PHONE_RELAY", RELAY)
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
     asked = []
@@ -219,7 +233,8 @@ def test_phone_key_in_process_stores_shows_once_and_clears(
     assert len(shown) == 1 and len(unb64(shown[0])) == 32
     assert after.startswith(phone_key.CLEAR_SCREEN_AND_SCROLLBACK)
     assert shown[0] not in after
-    (security,) = calls(tmp_path)
+    security, qrencode = calls(tmp_path)
+    assert json.loads(qrencode["stdin"]) == {"relay": RELAY, "key": shown[0]}
     assert security["argv"] == ["-i"]
     assert (
         security["stdin"]
@@ -238,6 +253,7 @@ def test_phone_key_clears_the_screen_and_tmux_when_the_prompt_is_left(
     for name in GUARDS:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("PATH", f"{folder}:{os.environ['PATH']}")
+    monkeypatch.setenv("VIEWER_PHONE_RELAY", RELAY)
     monkeypatch.setenv("TMUX", "/tmp/fake,1,0")
     monkeypatch.setenv("TMUX_PANE", "%7")
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
@@ -259,5 +275,44 @@ def test_phone_key_clears_the_screen_and_tmux_when_the_prompt_is_left(
         line.strip() for line in output.splitlines() if len(line.strip()) == 43
     )
     assert output.rindex(phone_key.CLEAR_SCREEN_AND_SCROLLBACK) > output.index(key_line)
-    security, tmux = calls(tmp_path)
+    security, qrencode, tmux = calls(tmp_path)
     assert tmux["argv"] == ["clear-history", "-t", "%7"]
+
+
+@pytest.mark.parametrize(
+    "relay, says",
+    [
+        (None, "VIEWER_PHONE_RELAY must be wss://"),
+        ("ws://relay.example.net", "VIEWER_PHONE_RELAY must be wss://"),
+    ],
+)
+def test_phone_key_makes_no_key_without_the_relay_for_its_pairing_code(
+    tmp_path, monkeypatch, capsys, relay, says
+):
+    folder = fake_bin(tmp_path)
+    for name in GUARDS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("PATH", f"{folder}:{os.environ['PATH']}")
+    if relay is None:
+        monkeypatch.delenv("VIEWER_PHONE_RELAY", raising=False)
+    else:
+        monkeypatch.setenv("VIEWER_PHONE_RELAY", relay)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+    assert phone_key.main() == 1
+    assert says in capsys.readouterr().err
+    assert calls(tmp_path) == []
+
+
+def test_phone_key_makes_no_key_without_qrencode(tmp_path, monkeypatch, capsys):
+    folder = fake_bin(tmp_path)
+    (folder / "qrencode").unlink()
+    for name in GUARDS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("PATH", f"{folder}:/usr/bin:/bin")
+    monkeypatch.setenv("VIEWER_PHONE_RELAY", RELAY)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+    assert phone_key.main() == 1
+    assert "needs qrencode" in capsys.readouterr().err
+    assert calls(tmp_path) == []
