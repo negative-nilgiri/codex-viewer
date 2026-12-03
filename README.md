@@ -736,7 +736,7 @@ never the viewer's:
 ```text
 GET  /phone/v1/overview   the projects, their report lines and runs, and what needs the owner
 POST /phone/v1/thread     a project's phone conversation with its CoS (sealed {"project", "after"})
-POST /phone/v1/send       a message for a project's CoS, through hive cos send (sealed {"project", "text"})
+POST /phone/v1/send       a message for a project's CoS, through hive cop send (sealed {"project", "text"})
 ```
 
 - It connects to `VIEWER_PHONE_RELAY` + `/v1/mac` with the Mac secret, and

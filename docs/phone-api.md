@@ -44,7 +44,7 @@ and F2954)
   for CoS tells. Nothing changes in what the app sends.
   - A listener bug answers a sealed and signed 500 `internal_error`, never an unsigned page.
   - A CoS tell stays on the owner's list until a later row of its thread settles it
-    (`hive cos settle`, SHE-1142, F2342), no longer until the owner next writes. A settle row is
+    (`hive cop settle`, SHE-1142, F2342), no longer until the owner next writes. A settle row is
     never an item itself.
   - A known limit, stated: anything at the phone's address, without the app key, can deny the
     app service by holding or reopening stalled requests (F2457). It reads and sends nothing.
@@ -125,7 +125,7 @@ and F2954)
   - The lcs GraphQL call is pinned down: the endpoint and auth, paging, `identifier`, and
     sub-issues through `issues(filter: {parent: …})`.
 - **v0.2** (2026-11-26): the owner's list follows the owner's direction and SHE-1127 D2. It
-  holds CoS tells (`hive cos tell`), lcs items whose decider is the owner, and sessions waiting
+  holds CoS tells (`hive cop tell`), lcs items whose decider is the owner, and sessions waiting
   on a permission prompt. Owner-room posts are never items; they are news (the report line).
   In `needs[]`, `kind` is now `cos`, `decision`, `question` or `permission`; `blocker` and the
   `basis` field are gone, and so are the `room:` ids. The thread section names CoS tells. Q1's
@@ -161,7 +161,7 @@ All examples are made up: project names, run numbers, ids, texts, times and the 
 
 **Words.**
 - **Project:** a hive project, the name that `hive projects`, the owner rooms and
-  `hive cos send <project>` use, for example `deck`.
+  `hive cop send <project>` use, for example `deck`.
 - **The app listener:** the process on the work Mac that answers the app (see Access). Since
   v0.7 it listens on no port: it dials out to the relay.
 - **The relay:** the public WebSocket server that carries frames between the app and the
@@ -174,10 +174,10 @@ All examples are made up: project names, run numbers, ids, texts, times and the 
   listener and the relay use it; the app never sees it.
 - **Item:** one entry in the owner's list.
 - **CoS tell:** a message from a project's CoS to the owner that answers nothing, stored with
-  `hive cos tell <project>` in the same phone conversation (SHE-1127 D2). It is how a CoS brings
+  `hive cop tell <project>` in the same phone conversation (SHE-1127 D2). It is how a CoS brings
   something to the owner.
 
-**Depends on SHE-1127 D2.** `hive cos tell`, and the sender column it adds to the phone
+**Depends on SHE-1127 D2.** `hive cop tell`, and the sender column it adds to the phone
 conversation, are built by the daemon team and are not in hive yet. Until they are installed, the
 owner's list has no `cos` items and the thread has no tells. Nothing else in this contract waits
 for them.
@@ -210,8 +210,8 @@ for them.
 | Overview: a project with nothing for the owner takes one line (AT D53) | `projects[].needs == 0`; [Notes for the app](#notes-for-the-app-she-1139-she-1267) |
 | The owner's list: what needs the owner; news kept apart (SHE-1127 D1, as amended by D2) | `needs[]` and its `kind`; [Q1](#she-1137-q1-where-what-needs-the-owner-comes-from-answered-by-d1); [CoS tells](#cos-tells-on-the-owners-list); [open point 2](#sessions-waiting-on-a-permission-prompt-open-point-2-settled) |
 | "Not now" only on the phone, 3 hours by default (AT D50, D52), no write endpoint | ["Not now"](#not-now-on-the-phone-only) |
-| Conversation: send to a project's CoS with `hive cos send`, never typed into a pane (AT D36) | [POST /phone/v1/send](#post-phonev1send) |
-| Conversation: read the thread as `hive cos thread` gives it (replies and CoS tells) | [POST /phone/v1/thread](#post-phonev1thread) |
+| Conversation: send to a project's CoS with `hive cop send`, never typed into a pane (AT D36) | [POST /phone/v1/send](#post-phonev1send) |
+| Conversation: read the thread as `hive cop thread` gives it (replies and CoS tells) | [POST /phone/v1/thread](#post-phonev1thread) |
 | Conversation: which projects can be messaged | `projects[].messageable`; [sources](#where-each-part-of-the-overview-comes-from) |
 | Access: the listener binds the tailnet address, and accepts only the app's IP, its credential and no `Origin` (AT D36, D39) | Replaced in v0.7 by the relay (AT D75): [The app listener](#the-app-listener); [The relay](#the-relay) |
 | Access: how reads are reached (plain HTTP, ATS exception for `ts.net`, HTTPS left to the owner) | Replaced in v0.7 by the relay's `wss`: [Framing](#framing) |
@@ -252,7 +252,7 @@ Why P1 rather than sends on the listener and reads on the viewer:
   sends, whatever becomes of the viewer.
 - The app needs one way in and one credential.
 
-What P1 does **not** change: phone text reaches the CoS's transcript through `hive cos inbox`,
+What P1 does **not** change: phone text reaches the CoS's transcript through `hive cop inbox`,
 and the viewer serves that transcript to any local process (F2093). AT D37 item 3 had SHE-1100
 land before any phone text flowed; AT D61 lifted it and shelved SHE-1100, so this stays open, a
 risk the owner accepts.
@@ -791,7 +791,7 @@ replaces its tailnet sockets with a link to the relay (SHE-1268 D1, O7 A); SHE-1
   - Only the phone routes are reachable through the relay.
   - A fault in one does not take down the other.
 - **It must run as the owner, outside any hive run:** `hive projects`, `hive room owner`,
-  `hive cos send` and `hive cos thread` refuse every run (`owner_only`,
+  `hive cop send` and `hive cop thread` refuse every run (`owner_only`,
   `hive/src/application/cos_phone.rs`). The owner's `just up` meets this; a start from an agent's
   turn would not work.
 - **It inherits the backend's habits:** subprocesses run with no shell and no stdin, and every
@@ -838,7 +838,7 @@ replaces its tailnet sockets with a link to the relay (SHE-1268 D1, O7 A); SHE-1
 | The owner, by mistake | Runs `just phone-key` or `just phone-relay-secret` through an agent | Refused by the command (S5) |
 | A misconfiguration | `VIEWER_PHONE_RELAY` is not `wss://` | The listener refuses to start (`ws://127.0.0.1` only, for tests) |
 | The app itself, or a bug | Text over 4000 characters, a body over 32 KiB | 422 `text_invalid` / 413 `too_large`; nothing is stored |
-| A manager or the CoS (unsandboxed, the owner's user) | Reads the keychain item or the Mac secret, or runs `hive cos send` itself | Not stopped: out of scope, as in AT P13 and AT D37 |
+| A manager or the CoS (unsandboxed, the owner's user) | Reads the keychain item or the Mac secret, or runs `hive cop send` itself | Not stopped: out of scope, as in AT P13 and AT D37 |
 | A worker | Reads the phone conversation through the viewer (the CoS's transcript) | **Not stopped: a risk AT D61 accepts.** The viewer has no credential (F2093); SHE-1100, which would have closed it, is shelved (F2506) |
 
 The security pass of SHE-1277 runs every row it can, plus the new read endpoints' reach: they
@@ -1085,9 +1085,9 @@ Mac.
 
 ## POST /phone/v1/thread
 
-The project's phone conversation, as `hive cos thread <project> --json` gives it: the owner's
+The project's phone conversation, as `hive cop thread <project> --json` gives it: the owner's
 messages, the CoS's replies, and the CoS's tells (SHE-1127 D2). Reading it marks nothing read. The
-CoS's own `hive cos inbox` is what marks. It is a POST so that the project's name travels sealed,
+CoS's own `hive cop inbox` is what marks. It is a POST so that the project's name travels sealed,
 never in the path.
 
 **Request:**
@@ -1123,11 +1123,11 @@ The plaintext inside the seal:
 }
 ```
 
-- **`messages`:** oldest first, each exactly as `hive cos thread --json` prints it.
+- **`messages`:** oldest first, each exactly as `hive cop thread --json` prints it.
   - `id`: numbered across all projects, so ids within one thread have gaps.
   - `from`: `owner` or `cos`, from the sender column that SHE-1127 D2 adds.
   - `answers`: the owner's message id that a reply answers, else `null`. Always present.
-  - `settles`: the id of the tell that a settle row settles (`hive cos settle`, SHE-1142), else
+  - `settles`: the id of the tell that a settle row settles (`hive cop settle`, SHE-1142), else
     `null`. Always present.
   - A `cos` message with `answers: null` and `settles: null` is a tell. One with `settles` set is
     a settle row: it shows in the conversation and is never an item
@@ -1153,7 +1153,7 @@ with `after` set to the last id it has.
 
 ## POST /phone/v1/send
 
-Stores the owner's message for the project's CoS with `hive cos send <project>`, the text on
+Stores the owner's message for the project's CoS with `hive cop send <project>`, the text on
 stdin. The text is never typed into a pane (AT D36). The daemon then gives the CoS its usual
 notice with no text in it.
 
@@ -1193,13 +1193,13 @@ The plaintext inside the seal:
 **Errors:**
 
 - 400 `seal_invalid`; 404 `unknown_project`.
-- 409 `no_cos`: the project has no recorded CoS. `hive cos send` would store the message all the
+- 409 `no_cos`: the project has no recorded CoS. `hive cop send` would store the message all the
   same, so the listener refuses before calling it.
 - 413 `too_large`.
 - 422 `text_invalid`: blank, over 4000 characters or 16 KiB, not a string, or other fields
   present.
 - 429 `rate_limited`: over 10 sends a minute.
-- 502 `source_failed`: `hive cos send` failed. Nothing was stored, or the listener cannot tell.
+- 502 `source_failed`: `hive cop send` failed. Nothing was stored, or the listener cannot tell.
 
 **After a send** (F2954, decided with the app team): only a checked 201 is believed.
 
@@ -1238,8 +1238,8 @@ All commands run as the owner (see [Which process runs the listener](#which-proc
 | The project list | `hive projects --json`: a list of objects in hive's order, each with a `project` key. A hive without `--json`, or another shape, is a source failure (502 `source_failed`), never a fallback to the text table. An entry whose name is not a plain name (1 to 64 characters of letters, digits, `.`, `_` and `-`, the first a letter or a digit: `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`) is left out, with one warning in the listener's log and the sentence `A project name hive listed is not a plain name: it is left out.` in the overview's `warnings[]`; the other projects still work. |
 | `report` | `hive room owner --project <p> --peek --json` (moves no read mark, so the CoS's wake still fires). Take the newest message whose `from` is `run <n>` and whose text does not start with `hive: `. |
 | `running[]` | `deck now --json`: the `mid_turn` entries whose `run.project` is the project. `mid_turn` has no issue: `issue` and `title` come from the `sessions[]` entry with the same `session_id`, `title` falling back to that issue, both `null` when there is none. |
-| `messageable` | The list of projects with a recorded CoS (from `hive cos start`). **SHE-1138 adds it to hive**, with a JSON form, for example `hive cos list --json` → `[{"project": "deck"}]`. Session ids are not needed and not returned. |
-| `needs[]`, kind `cos` | `hive cos thread <p> --json` for each project with a recorded CoS, read without marking (SHE-1127 D2); see [CoS tells](#cos-tells-on-the-owners-list). |
+| `messageable` | The list of projects with a recorded CoS (from `hive cop start`). **SHE-1138 adds it to hive**, with a JSON form, for example `hive cop list --json` → `[{"project": "deck"}]`. Session ids are not needed and not returned. |
+| `needs[]`, kind `cos` | `hive cop thread <p> --json` for each project with a recorded CoS, read without marking (SHE-1127 D2); see [CoS tells](#cos-tells-on-the-owners-list). |
 | `needs[]`, kind `decision` and `question` | lcs's GraphQL API, `designItems` with `filter: {deciderId: <the owner's user id>, status: open}`, every page ([lcs through its GraphQL API](#lcs-through-its-graphql-api)). Proposals become `decision` and questions `question`. |
 | `needs[]`, kind `permission` | `claude agents --json`, joined with `deck now --minutes 1440 --json` and `deck list --json` ([open point 2](#sessions-waiting-on-a-permission-prompt-open-point-2-settled)). This `deck now` call is a second one: `running[]` keeps deck's default 15-minute window, because the window also sets `call_state`'s `no_result_since`. |
 
@@ -1248,16 +1248,16 @@ Owner rooms feed only `report`. They never feed `needs[]`.
 ### CoS tells on the owner's list
 
 - **What counts:** a message in a project's thread with `from: "cos"`, `answers: null` and no
-  `settles` value (a row of `hive cos settle`, SHE-1142, is not a tell).
+  `settles` value (a row of `hive cop settle`, SHE-1142, is not a tell).
   Replies (`answers` set) answer the owner, so they are not items. They show in the conversation.
 - **How long it stays (v0.6):** a tell is an item until a later row of the same thread settles
-  it: a row whose `settles` names the tell's id, written by the CoS with `hive cos settle`
+  it: a row whose `settles` names the tell's id, written by the CoS with `hive cop settle`
   (SHE-1142). A message from the owner no longer closes a tell. "Not now" hides a tell for a
   while, as for any item.
 - **Settle rows** (`from: "cos"`, `answers: null`, `settles` set) are never items. They show in
   the conversation.
 - **Known limit:** a tell the CoS never settles stays on the list, whatever the owner wrote.
-- **Cost:** one `hive cos thread` per project with a CoS, in parallel, within the 15-second
+- **Cost:** one `hive cop thread` per project with a CoS, in parallel, within the 15-second
   build cache. SHE-1138 may keep each thread in memory and read only `--after` the last id.
 
 ### lcs items to hive projects
@@ -1446,7 +1446,7 @@ SHE-1137 D1 answered Q1 with this option (decided by the CoS under AT D17 and AT
 the owner's own finding on the relay). It follows the owner's direction of 2026-11-26 and SHE-1127
 D2. The owner's list holds exactly three sources:
 
-1. **CoS tells:** what a CoS brings to the owner with `hive cos tell <project>` (SHE-1127 D2), read
+1. **CoS tells:** what a CoS brings to the owner with `hive cop tell <project>` (SHE-1127 D2), read
    from the phone conversation ([CoS tells](#cos-tells-on-the-owners-list)).
 2. **lcs items whose decider is the owner:** open proposals and questions from lcs's GraphQL API
    ([lcs through its GraphQL API](#lcs-through-its-graphql-api)).
@@ -1457,11 +1457,11 @@ Owner rooms are news only: each project's latest report line on the overview, ne
 manager's question in an owner room never reaches the list by itself. It reaches it only when the
 CoS tells the owner.
 
-- **What it needs built:** SHE-1127 D2's `hive cos tell` and its sender column (the daemon team,
+- **What it needs built:** SHE-1127 D2's `hive cop tell` and its sender column (the daemon team,
   for the Signal relay too). On the Mac, SHE-1138 reads threads, lcs and `claude agents`. It needs no
   mark on `hive post` and no model.
 - **Cost per refresh:** no model call and no money. A few subprocesses and calls in parallel (one
-  `hive cos thread` per project with a CoS, lcs's GraphQL API, `claude agents`, `deck`), within the
+  `hive cop thread` per project with a CoS, lcs's GraphQL API, `claude agents`, `deck`), within the
   15-second build cache.
 - **Failure mode:** something reaches the owner only if a CoS tells them, or it is an lcs item or
   a prompt. A CoS that forgets to tell leaves it off the list. That is the CoS's job under AT D17,
@@ -1570,13 +1570,13 @@ SHE-1138 built the v0.6 listener; SHE-1277 moves it to the relay for v0.7.
 
 - **Hive changes:**
   - Required, built in SHE-1138: the list of projects with a recorded CoS, with JSON.
-  - Required, built by the daemon team: SHE-1127 D2's `hive cos tell` and the sender column, which
-    `hive cos thread --json`'s `from` reads. SHE-1138 does not build it, but its CoS-tell items
+  - Required, built by the daemon team: SHE-1127 D2's `hive cop tell` and the sender column, which
+    `hive cop thread --json`'s `from` reads. SHE-1138 does not build it, but its CoS-tell items
     wait for it.
   - None for permission prompts, and no mark on `hive post`.
-- **`hive cos send` prints a line, not JSON:** `phone message #15 stored for deck's CoS`. The
+- **`hive cop send` prints a line, not JSON:** `phone message #15 stored for deck's CoS`. The
   listener takes the id from it with an anchored pattern (`^phone message #([0-9]+) stored for `).
-  A line that does not match is a 502. Adding `--json` to `hive cos send` is optional, and not
+  A line that does not match is a 502. Adding `--json` to `hive cop send` is optional, and not
   needed by this contract.
 - **lcs is read through its GraphQL API**, never by parsing the CLI's text, and no `--json` is
   asked of the CLI (LCS D25, F2131). See [lcs through its GraphQL API](#lcs-through-its-graphql-api).

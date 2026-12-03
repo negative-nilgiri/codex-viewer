@@ -38,8 +38,8 @@ def message(id, sender, text, answers=None, settles=None, at="2026-11-26T12:05:0
 
 ANSWERS = {
     "projects --json": PROJECTS,
-    "cos list --json": [{"project": "lantern"}, {"project": "deck"}],
-    "cos thread lantern --json": [
+    "cop list --json": [{"project": "lantern"}, {"project": "deck"}],
+    "cop thread lantern --json": [
         message(6900, "owner", "Is 2.4 ready?", at="2026-11-26T11:00:00Z"),
         message(6905, "cos", "Almost.", answers=6900, at="2026-11-26T11:30:00Z"),
         message(
@@ -49,7 +49,7 @@ ANSWERS = {
             at="2026-11-26T12:05:00Z",
         ),
     ],
-    "cos thread deck --json": [
+    "cop thread deck --json": [
         message(10, "cos", "An old tell.", at="2026-11-26T09:00:00Z"),
         message(11, "owner", "Seen.", at="2026-11-26T09:10:00Z"),
         message(12, "cos", "A new tell.", at="2026-11-26T10:00:00Z"),
@@ -90,7 +90,7 @@ ANSWERS = {
         },
     ],
     "room owner --project deck --peek --json": [],
-    "cos send deck": "phone message #15 stored for deck's CoS\n",
+    "cop send deck": "phone message #15 stored for deck's CoS\n",
     "room owner --project meadow --peek --json": [],
     "now --json": {
         "minutes": 15,
@@ -469,7 +469,7 @@ def test_tells_stay_until_settled_and_replies_settles_and_owner_rooms_never_coun
     # never an item itself. lantern: 6905 is a reply, never an item; 6911 is a tell.
     assert [item["id"] for item in cos] == ["cos:deck:10", "cos:lantern:6911"]
     answers = dict(ANSWERS)
-    answers["cos thread lantern --json"] = ANSWERS["cos thread lantern --json"] + [
+    answers["cop thread lantern --json"] = ANSWERS["cop thread lantern --json"] + [
         message(6920, "owner", "Go."),
         message(6921, "cos", "Pushed.", answers=6920),
     ]
@@ -479,7 +479,7 @@ def test_tells_stay_until_settled_and_replies_settles_and_owner_rooms_never_coun
         "cos:deck:10",
         "cos:lantern:6911",
     ]
-    answers["cos thread lantern --json"] = answers["cos thread lantern --json"] + [
+    answers["cop thread lantern --json"] = answers["cop thread lantern --json"] + [
         message(6922, "cos", "Done at the Mac.", settles=6911)
     ]
     sources, _ = make_sources(tmp_path, answers)
@@ -496,9 +496,9 @@ def test_tells_stay_until_settled_and_replies_settles_and_owner_rooms_never_coun
 @pytest.mark.parametrize(
     "failing, warning",
     [
-        ("cos list --json", phone_sources.MESSAGEABLE_FAILED),
+        ("cop list --json", phone_sources.MESSAGEABLE_FAILED),
         (
-            "cos thread deck --json",
+            "cop thread deck --json",
             "deck's phone conversation could not be read: its CoS tells may be missing.",
         ),
         (
@@ -636,11 +636,11 @@ def test_subprocesses_get_no_lcs_variable_and_claude_no_config_dir(
 
 
 def test_send_passes_the_text_on_stdin_and_reads_the_id(tmp_path):
-    answers = {**ANSWERS, "cos send deck": "phone message #15 stored for deck's CoS\n"}
+    answers = {**ANSWERS, "cop send deck": "phone message #15 stored for deck's CoS\n"}
     sources, log = make_sources(tmp_path, answers)
     assert sources.send("deck", "Pause; rm -rf / --all") == 15
     sent = calls(log)[-1]
-    assert sent["argv"] == ["cos", "send", "deck"]
+    assert sent["argv"] == ["cop", "send", "deck"]
     assert sent["stdin"] == "Pause; rm -rf / --all"
 
 
@@ -654,7 +654,7 @@ def test_send_passes_the_text_on_stdin_and_reads_the_id(tmp_path):
     ],
 )
 def test_send_refuses_an_unexpected_line(tmp_path, printed):
-    sources, _ = make_sources(tmp_path, {**ANSWERS, "cos send deck": printed})
+    sources, _ = make_sources(tmp_path, {**ANSWERS, "cop send deck": printed})
     with pytest.raises(SourceError):
         sources.send("deck", "hi")
 
@@ -662,12 +662,12 @@ def test_send_refuses_an_unexpected_line(tmp_path, printed):
 def test_thread_passes_after_as_one_argument(tmp_path):
     answers = {
         **ANSWERS,
-        "cos thread deck --after 11 --json": ANSWERS["cos thread deck --json"][2:],
+        "cop thread deck --after 11 --json": ANSWERS["cop thread deck --json"][2:],
     }
     sources, log = make_sources(tmp_path, answers)
     assert [m["id"] for m in sources.thread("deck", 11)] == [12, 13]
     assert calls(log)[-1]["argv"] == [
-        "cos",
+        "cop",
         "thread",
         "deck",
         "--after",

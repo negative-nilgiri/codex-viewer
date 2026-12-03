@@ -298,25 +298,25 @@ class Sources:
         return kept, len(names) - len(kept)
 
     def messageable(self):
-        listed = records(run_json([self.hive, "cos", "list", "--json"]))
+        listed = records(run_json([self.hive, "cop", "list", "--json"]))
         return {
             item["project"] for item in listed if isinstance(item.get("project"), str)
         }
 
     def thread(self, project, after=None):
-        command = [self.hive, "cos", "thread", project, "--json"]
+        command = [self.hive, "cop", "thread", project, "--json"]
         if after is not None:
             command[4:4] = ["--after", str(after)]
         messages = records(run_json(command))
         if not all(isinstance(message.get("id"), int) for message in messages):
-            raise SourceError("hive cos thread printed a message without an id")
+            raise SourceError("hive cop thread printed a message without an id")
         return messages
 
     def send(self, project, text):
-        printed = run([self.hive, "cos", "send", project], stdin=text.encode())
+        printed = run([self.hive, "cop", "send", project], stdin=text.encode())
         match = STORED.match(printed.decode("utf-8", "replace"))
         if match is None:
-            raise SourceError("hive cos send printed an unexpected line")
+            raise SourceError("hive cop send printed an unexpected line")
         return int(match.group(1))
 
     # The overview.
@@ -630,7 +630,7 @@ class Sources:
 
 def tells(project, messages):
     """The CoS tells of a thread still on the owner's list: each until a later row settles it
-    (`hive cos settle`, SHE-1142). A settle row is never a tell itself."""
+    (`hive cop settle`, SHE-1142). A settle row is never a tell itself."""
     settled = {m["settles"] for m in messages if m.get("settles") is not None}
     return [
         {
