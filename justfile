@@ -194,6 +194,9 @@ archive source session:
 # Run all focused backend and frontend checks.
 test: test-backend test-frontend
 
+# The gate (hive check <sha> -- just check): the backend and frontend tests; the relay link tests skip without PHONE_RELAY_BINARY.
+check: test
+
 # Run the backend tests.
 test-backend:
     @cd backend && uv run --frozen --group dev pytest -q

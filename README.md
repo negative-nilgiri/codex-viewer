@@ -189,6 +189,7 @@ just archive personal 019fdbaf-c2ea-7e50-ae8f-8fa79e733904
 Validation and utilities:
 
 ```bash
+just check       # the gate: just test
 just test
 just test-backend
 just test-frontend
