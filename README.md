@@ -725,9 +725,10 @@ DELETE /api/annotations/{annotation_id}
 ### The iPhone app's listener
 
 The iPhone app has its own listener (`session_viewer_backend.phone`), a process
-apart from the viewer, on the Mac's two tailnet addresses at `VIEWER_PHONE_PORT`
-(41732). Its contract is [docs/phone-api.md](docs/phone-api.md). It serves only
-these three routes, never the viewer's:
+apart from the viewer. It listens on no port: it dials out to the relay named in
+`VIEWER_PHONE_RELAY`, and the app reaches it through that relay. Its contract is
+[docs/phone-api.md](docs/phone-api.md). It serves only these three routes,
+never the viewer's:
 
 ```text
 GET  /phone/v1/overview   the projects, their report lines and runs, and what needs the owner
@@ -735,18 +736,30 @@ POST /phone/v1/thread     a project's phone conversation with its CoS (sealed {"
 POST /phone/v1/send       a message for a project's CoS, through hive cos send (sealed {"project", "text"})
 ```
 
-- It accepts only the phone's two pinned addresses (`VIEWER_PHONE_PEER`,
-  `VIEWER_PHONE_PEER6`), closing other connections as soon as they are accepted,
-  then refuses any `Origin`, then needs requests signed with the app key. Every
-  body is sealed, and every answer to the phone is signed.
-- `scripts/run_viewer.sh` starts it only when `VIEWER_PHONE_BIND`,
-  `VIEWER_PHONE_BIND6`, `VIEWER_PHONE_PEER` and `VIEWER_PHONE_PEER6` are all set
-  in `.env`, each in its canonical form (as `tailscale ip` prints it). When only some
-  are set, it does not start, and `just health` names the missing ones (and passes). It binds
-  both addresses or neither, for up to 30 seconds, and its exit never stops the
-  viewer.
-- When it is not serving, a macOS notification says so, and `just health` and
-  `just up` fail and list what holds its port.
+- It connects to `VIEWER_PHONE_RELAY` + `/v1/mac` with the Mac secret, and
+  opens the session whose id and phone token derive from the app key. Each
+  request comes as one WebSocket frame, signed with the app key, its body
+  sealed; every answer is one frame, signed and sealed, and at most 1 MiB.
+  A request signed before the listener started is refused, so a restart
+  cannot be used to replay one.
+- After a drop it reopens the same session with the same token, waiting 0.5,
+  1, 2, 5, then 10 seconds between tries, so the app needs no new pairing.
+- `scripts/run_viewer.sh` starts it only when `VIEWER_PHONE_RELAY` is set in
+  `.env`: `wss://` and the relay's host name, with an optional `:port`
+  (`ws://127.0.0.1` only for tests against a local relay). Its exit never
+  stops the viewer.
+- Only one listener runs on the Mac: it keeps the Mac secret's file open under
+  an exclusive lock, so a second one, from another run folder too, refuses to
+  start and says so in its state file.
+- When it is not serving, its state file says why (the relay is unreachable,
+  it refused the Mac secret, the app key is missing, …), `just health` and
+  `just up` fail with it, and on an exit a macOS notification says so. The
+  link reconnects by itself; nothing restarts the process.
+- `just phone-relay-secret`, in a plain terminal and never through an agent,
+  writes the Mac secret to `~/.config/phone-relay/mac-secret` from a prompt
+  with no echo (folder mode 700, file mode 600). The listener refuses the file
+  when either has another mode or owner, and never prints it.
 - `just phone-key`, in a plain terminal and never through an agent, makes the
-  app key, stores it in the login keychain and shows it once. Restart the viewer
-  for the listener to use a new key.
+  app key, stores it in the login keychain and shows it once, with the pairing
+  QR code of the relay URL and the key (it needs `qrencode`). Restart the
+  viewer for the listener to use a new key.

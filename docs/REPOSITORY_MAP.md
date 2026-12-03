@@ -21,7 +21,7 @@ Markdown documents (read-only) ──────┘              vite preview s
 
 - Backend: Python 3.14, FastAPI, standard-library `sqlite3`, managed with `uv`.
 - Frontend: React 19 + TypeScript + Vite (React Compiler enabled), `react-virtuoso`.
-- Runtime: native processes on `127.0.0.1`, started by `scripts/run_viewer.sh` through `just up` (background) or `just serve` (foreground): uvicorn on `VIEWER_API_PORT` (41731) and `vite preview` on `VIEWER_PORT` (41730), which proxies `/api`. Besides `tailscale serve`'s port 80 (`just tailscale-serve`), the one listener off loopback is the iPhone app's (`phone/`, started by `scripts/run_phone.sh` once the four `VIEWER_PHONE_*` addresses are set), on the Mac's two tailnet addresses only: a worker that binds its port while it is down gets only sealed, signed requests from the phone's pinned addresses, and never the app key, which does not cross the network. `run_viewer.sh` writes its PID to `viewer.pid` in its run folder `VIEWER_RUN_DIR` (default `~/.hive/viewer`, mode 0700 and yours or it refuses to start): `just up`/`down`/`restart`/`health` act only on that instance (`scripts/viewer_pid.sh`), never by process pattern.
+- Runtime: native processes on `127.0.0.1`, started by `scripts/run_viewer.sh` through `just up` (background) or `just serve` (foreground): uvicorn on `VIEWER_API_PORT` (41731) and `vite preview` on `VIEWER_PORT` (41730), which proxies `/api`. Besides them, only `tailscale serve`'s port 80 (`just tailscale-serve`) listens. The iPhone app's listener (`phone/`, started by `scripts/run_phone.sh` once `VIEWER_PHONE_RELAY` is set) listens on no port: it dials the relay's `/v1/mac` with the Mac secret (`~/.config/phone-relay/mac-secret`) and answers sealed, signed request frames; the app key never crosses the network. `run_viewer.sh` writes its PID to `viewer.pid` in its run folder `VIEWER_RUN_DIR` (default `~/.hive/viewer`, mode 0700 and yours or it refuses to start): `just up`/`down`/`restart`/`health` act only on that instance (`scripts/viewer_pid.sh`), never by process pattern.
 
 ## Vocabulary (the code is inconsistent, so read this)
 
@@ -87,7 +87,7 @@ served by uvicorn) and `cli.py` (`viewer` command, also `python -m session_viewe
 | `bookmarks.py` | Read and write bookmark backup JSON files. |
 | `documents.py` | Lists and loads Markdown documents; base64url document IDs; path-escape protection. |
 | `session_metadata.py` | Atomic read/write of `session_metadata.json` (custom titles, hidden flag). |
-| `phone/` | The iPhone app's listener, a process apart from the viewer (`python -m session_viewer_backend.phone`, docs/phone-api.md): `server.py` (configuration checks, the bind of both tailnet addresses, the h11 protocol that drops unpinned peers at accept, the state file), `app.py` (one ASGI dispatcher: peer, Origin, signature, nonce, rate limits, the three routes, sealed answers), `wire.py` (HKDF, HMAC, ChaCha20-Poly1305 envelopes), `sources.py` (hive, deck, `claude agents`, lcs's GraphQL API), `key.py` (`just phone-key` and the keychain read). |
+| `phone/` | The iPhone app's listener, a process apart from the viewer (`python -m session_viewer_backend.phone`, docs/phone-api.md): `relay.py` (the process: `VIEWER_PHONE_RELAY`, the link to the relay's `/v1/mac`, the session id and phone token derived from the app key, reconnects with the same ones, at most 16 requests in flight, the state file), `app.py` (one dispatcher for request frames: fields, time, signature, nonce, the start-time rule, rate limits, the three routes, sealed response frames within 1 MiB), `secret.py` (the Mac secret's file: its modes, the lock that keeps one listener per Mac, `just phone-relay-secret`), `wire.py` (HKDF, HMAC, ChaCha20-Poly1305 envelopes), `sources.py` (hive, deck, `claude agents`, lcs's GraphQL API), `key.py` (`just phone-key` and the keychain read). |
 | `deck.py` | `run_deck_json`: runs `deck <list\|now> … --json` (command from `VIEWER_DECK`) without a shell, with a timeout; any failure becomes `DeckError` (stderr only logged). |
 | `formatting.py` | `normalized_title` (whitespace, `#` prefix, shortening). |
 
@@ -177,6 +177,7 @@ Notes that matter when editing:
 | Transcripts, Markdown documents | Host directories, only read | Source of truth; never written |
 | The phone listener's state (`serving <pid>` or `not serving: why`), a hint for `just health` | `VIEWER_PHONE_STATE`, `phone.state` in the run folder `VIEWER_RUN_DIR` (`~/.hive/viewer`) | n/a |
 | The app key | The login keychain, service `sessions-viewer.phone-app` (`just phone-key`) | No: make a new one |
+| The Mac secret for the relay's `/v1/mac` | `~/.config/phone-relay/mac-secret`, mode 600 in a 700 folder (`just phone-relay-secret`) | No: the owner holds the relay's copy |
 
 Titles and the hidden flag are scoped by session UUID, not by source, so every
 source copy of a session (original and archive) shares them.
@@ -226,11 +227,11 @@ fixtures that build tiny JSONL transcripts):
 | `test_sync.py` | Incremental sync, partial lines, truncation rebuild, same UUID in two sources, ambiguous prefix |
 | `test_discovery.py` | Shallow idempotent discovery, stale path repair, metadata parsing, schema migration |
 | `test_claude.py` | Claude adapter filtering and incremental sync |
-| `test_phone_app.py` | The listener's checks in order, signatures, seals, the three routes, limits, the 6 MiB cap, the vectors through the listener's own code |
+| `test_phone_app.py` | The listener's checks in order on request frames, the start-time rule, signatures, seals, the three routes, limits, the 1,048,439-byte envelope cap and the 1 MiB frame check, the vectors (framing included) through the listener's own code |
 | `test_phone_sources.py` | The overview from fake hive, deck, claude and lcs: tells, reports, running, permission prompts, lcs items, each source failing alone, the subprocess environment |
-| `test_phone_server.py` | Configuration checks, the fail-closed bind of both families, second binds refused, unpinned peers dropped at accept, requests (head or body) not whole within 5 s closed (real uvicorn on loopback) |
-| `test_phone_key.py` | `just phone-key`'s guards and its keychain write, the listener's keychain read (fake `security`) |
-| `test_phone_scripts.py` | `check_phone.sh` (stale state, squatters) and `run_phone.sh` (notification, state) |
+| `test_phone_relay.py` | The link against the real phone-relay as a stand-in (`PHONE_RELAY_BINARY`, else skipped): the Mac secret, reconnects with the same session and token, a frame of exactly 1 MiB, one over refused before sending, the start-time rule, 4000 logged, 16 in flight, frames dropped; the relay address, the secret file's rules and lock, `just phone-relay-secret`, starts refused |
+| `test_phone_key.py` | `just phone-key`'s guards, its keychain write and pairing code, the listener's keychain read (fake `security` and `qrencode`) |
+| `test_phone_scripts.py` | `check_phone.sh` (stale state, a reused PID, the folder's mode) and `run_phone.sh` (notification, state) |
 | `test_deck.py` | Deck endpoints with a fake deck script: filters, validation, 502 cases |
 | `test_archive.py` | Archive round trip and tamper detection |
 | `test_justfile.py` | The run folder: `run_viewer.sh` refuses a non-private one, makes it 0700, refuses a second viewer there, removes its `viewer.pid` on exit; `just down` stops only its own instance (not another instance, a look-alike, a reused PID; an unreaped one counts as stopped); `just up` refuses a silent one; `just health` fails for another viewer on its port; a held `start.lock` refuses a second run, and a run leaves a `viewer.pid` that no longer holds its PID; a server's own exit marks the listener not serving and notifies once, `TERM` silently (stub checkout); an empty `VIEWER_RUN_DIR` counts as unset; a stuck viewer's `down` advice names its children |
